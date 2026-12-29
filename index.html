@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#1f5f6b">
+<title>次は、誰に届ける？</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="apple-touch-icon" href="maskable-512.png">
+<link rel="stylesheet" href="entry.css">
+</head>
+<body>
+<main>
+  <img src="icon-192.png" width="96" height="96" alt="">
+  <h1>次は、誰に届ける？</h1>
+  <section id="open" hidden>
+    <a id="go" class="btn" href="#" rel="noreferrer">アプリを開く</a>
+    <p>合言葉は、次の画面で入れます。</p>
+    <button id="change" class="text" type="button">つなぎ先を変える</button>
+  </section>
+  <section id="setup" hidden>
+    <p>はじめの1回だけ、アプリの URL を入れてください。URL は、この端末のブラウザの中にだけ保存します。</p>
+    <label for="url">アプリの URL（/exec で終わるもの）</label>
+    <input id="url" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url">
+    <p id="error" role="alert" hidden></p>
+    <button id="save" class="btn" type="button">保存する</button>
+    <button id="forget" class="text" type="button" hidden>この端末から URL を消す</button>
+  </section>
+  <noscript><p>JavaScript をオンにしてください。</p></noscript>
+</main>
+<script src="entry.js"></script>
+</body>
+</html>
