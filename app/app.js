@@ -282,7 +282,11 @@ async function keyedCall(name, args) {
     const used = K.session;
     let r;
     try { r = await rawCall('appCall', used, name, args); } catch (e) { if (e.unregistered && used === K.session) lockNow(); throw e; } // 登録を消された端末：中身を消す
-    if (!r.locked) { K.called = Date.now(); return r.value; }
+    if (!r.locked) {
+      K.called = Date.now();
+      if (/^(save|delete|add|remove|set)/.test(name)) S.changed = (S.changed || 0) + 1; // 書き換えた：待っている間に届く古いデータを使わないため
+      return r.value;
+    }
     if (used === K.session) lockScreen(true);
   }
 }
@@ -334,13 +338,13 @@ function showKeyScreen(done, withData) {
     if (FRONT) { // 登録した端末：確かめるのを待たずに、合言葉の欄をすぐ出す
       if (!frontDevice()) { frontRegister(paint, load); return; }
       enter();
-      rawCall('keyState').catch((e) => { if (e.unregistered) unregistered(); }); // 先に起こしておくと、このあとが早い
+      rawCall(withData ? 'warm' : 'keyState').catch((e) => { if (e.unregistered) unregistered(); }); // 打っている間に、記録を用意してもらう
       return;
     }
     paint(h('p', { class: 'key-note' }, '確かめています…'));
     try {
       const st = await rawCall('keyState');
-      if (st.set) enter(); else decide();
+      if (st.set) { enter(); if (withData) rawCall('warm').catch(() => {}); } else decide();
     } catch (e) {
       paint(h('p', { class: 'err' }, e.message), h('button', { class: 'btn', onclick: load }, 'もう一度ためす'));
     }
@@ -1042,11 +1046,8 @@ ROUTES['goals-history'] = async function () {
  * 上から：タイトル → 目標・宣言など4つの欄 → すぐ使うボタン → 全体検索 → メニュー → 最近更新したもの */
 
 ROUTES.home = async function () {
-  // ほかの画面で保存・削除したあとは、最近のもの・件数を読み直す
-  if (S.needRefresh) {
-    const d = await api('getInitialData', true);
-    applyInitial(d);
-  }
+  // ほかの画面で保存・削除したあとは、先に画面を出し、最近のもの・件数はあとから入れかえる
+  if (S.needRefresh) refreshLater();
   // 今月のアポの集計と次の予定は、最初に届いた一覧から出す。注目の人（縁つむぎ）は、待たずにあとから入れる
   const [ms, nm] = await Promise.all([
     monthSummary().catch(() => null),
@@ -1168,6 +1169,19 @@ function applyInitial(d) {
 function syncLater() {
   if (!S.calendar.enabled) return;
   keyedCall('syncCalendarLater', []).then((r) => { if (r.error) toast(r.error, true); }).catch(() => {});
+}
+
+function refreshLater() {
+  const seen = S.changed || 0;
+  S.needRefresh = false;
+  keyedCall('getInitialData', [true]).then((d) => {
+    if ((S.changed || 0) !== seen) { S.needRefresh = true; if (currentRoute() === 'home') refreshLater(); return; } // 待っている間に、また保存した
+    applyInitial(d);
+    const typing = document.querySelector('#app textarea') || document.getElementById('dialog-root').childNodes.length || /^(INPUT|SELECT)$/.test((document.activeElement || {}).tagName);
+    if (currentRoute() !== 'home' || K.waiting || typing) return; // 書いている途中の画面は描き直さない
+    const y = window.scrollY;
+    render().then(() => window.scrollTo(0, y));
+  }).catch(() => { S.needRefresh = true; });
 }
 /* ---- js/views/intro.js ---- */
 /* 自己紹介画面（ホームの「自己紹介」ボタンから）　作成：2026-12-03
