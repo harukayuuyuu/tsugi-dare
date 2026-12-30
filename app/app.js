@@ -382,6 +382,28 @@ function frontRegister(paint, done, message) {
       h('li', null, 'ここに貼って、下のボタンを押す（10分以内）')),
     h('div', { class: 'form' }, h('label', { class: 'f' }, h('span', null, '登録の文'), ta), err, btn));
 }
+
+/* ---------- スマホの「共有」から受け取った文（2026-12-30 追加） ----------
+ * sw.js が端末の中（SHARE_BOX）に置いた文を、合言葉を開けたあとに1回だけ取り出して消す。1時間たったものは使わない */
+const SHARE_BOX = 'tsugidare-share', SHARE_KEEP_MS = 60 * 60 * 1000;
+if (FRONT && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+async function takeShared() {
+  if (!FRONT || !window.caches) return '';
+  try {
+    const box = await caches.open(SHARE_BOX), r = await box.match('./shared');
+    if (!r) return '';
+    await box.delete('./shared');
+    const d = await r.json();
+    return Date.now() - d.at < SHARE_KEEP_MS ? String(d.text || '') : '';
+  } catch (e) { return ''; }
+}
+async function openShared() {
+  const text = await takeShared();
+  if (!text.trim()) return;
+  noticeText = text;
+  noticeResult = readNotice(text, today());
+  go('notice');
+}
 /* ---- js/key.js ---- */
 /* 合言葉の鍵の画面　作成：2026-12-30
  * 合言葉を確かめるのはサーバー（Code.gs）。ここは入力と、鍵がかかったときに中身をかくす係
@@ -2420,6 +2442,7 @@ async function startApp() {
     syncLater();
     try { history.replaceState({ n: 1 }, ''); } catch (e) { /* 何もしない */ }
     goHome();
+    openShared(); // 「共有」から来たときは、案内の確認の画面へ
   } catch (e) {
     const app = document.getElementById('app');
     app.textContent = '';
