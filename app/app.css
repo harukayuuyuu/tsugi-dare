@@ -468,3 +468,13 @@ button.pl-ev.short { flex-direction: row; gap: 5px; white-space: nowrap; font-si
 .key-steps { margin: 0 0 14px; padding-left: 1.4em; line-height: 1.7; }
 .card.device .btn { margin-top: 10px; }
 .boot-title { text-align: center; color: var(--main); font-size: 24px; margin: 18vh 0 8px; }
+.nt-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.nt-row .f:first-child { grid-column: 1 / -1; }
+.nt-open { width: 100%; margin: 10px 0; }
+.copy-note.same-same, .copy-note.same-moved { border: 2px solid #b42318; color: #8a1c12; font-weight: bold; }
+.dl-badge { margin: 6px 12px 10px; padding: 6px 10px; border-radius: 8px; background: #fff3d6; color: #6b4a00; font-weight: bold; font-size: 15px; }
+.dl-badge.near, .dl-row.near { background: #fde4e1; color: #8a1c12; }
+.dl-strip { display: grid; gap: 8px; margin: 0 0 14px; }
+.dl-row { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: var(--radius); background: #fff3d6; color: #6b4a00; }
+.dl-main { flex: 1; min-width: 0; display: flex; flex-direction: column; text-align: left; background: none; border: 0; padding: 4px 0; min-height: 44px; font: inherit; color: inherit; }
+.dl-row .btn { flex: none; width: auto; min-height: 44px; padding: 0 16px; }

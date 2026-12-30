@@ -186,6 +186,133 @@ async function loadPickups(force, quiet) { // quiet：「読み込み中」を�
   if (force || !S.pickups || Date.now() - S.pickups.at > EN_CACHE_MS) S.pickups = { at: Date.now(), data: await (quiet ? keyedCall('getPickups', []) : api('getPickups')) };
   return S.pickups.data;
 }
+/* ---- js/notice.js ---- */
+/* LINE などの案内の文を読み取る（端末の中だけで行う。どこにも送らない）　作成：2026-12-30
+ * readNotice(文, 今日) → { title, kind, zoom, link, links, place, online, deadline, deadlineText, events: [{ date, start, end, notes }], notes }
+ * findSame(予定, 今ある予定たち) → かぶりのお知らせ。画面にもサーバーにも触らない */
+const NT_WEEK = '日月火水木金土';
+const NT_DEADLINE = /締め?切|〆切|しめきり|期限|(?:日|[)）]|時|分|\d|いっぱい)\s*(?:まで|迄)/;
+const NT_NOT_START = /(?:^|[^\d時分])(?:開場|受付|集合|入室|入場|懇親会|締め?切|〆切|まで)[^\d]{0,6}$/; // 「開場 9:50」は開始にしない（「9:50開場 10:00」の 10:00 は開始）
+
+function ntPad(n) { return ('0' + n).slice(-2); }
+function ntPlain(s) { return String(s || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, ''); } // 絵文字・記号・空白の違いを無視して比べる
+function ntDate(y, m, d) { const x = new Date(y, m - 1, d); return x.getMonth() === m - 1 && x.getDate() === d ? x : null; }
+function ntText(x) { return x.getFullYear() + '-' + ntPad(x.getMonth() + 1) + '-' + ntPad(x.getDate()); }
+
+// 年がない日付：文の中の年 → 曜日が合う年 → これから来る日、の順に決める
+function ntResolve(m, d, y, week, hint, todayStr) {
+  const base = new Date(todayStr + 'T00:00:00'), now = base.getFullYear();
+  if (y || hint) { const x = ntDate(y || hint, m, d); return x ? { date: ntText(x), bad: !!week && NT_WEEK[x.getDay()] !== week } : null; }
+  const near = [now, now + 1].map((yy) => ntDate(yy, m, d)).filter((x) => x && base - x < 31 * 86400000); // 1か月より前なら来年とみる
+  if (!near.length) return null;
+  const fit = week ? near.filter((x) => NT_WEEK[x.getDay()] === week)[0] : null;
+  return { date: ntText(fit || near[0]), bad: !!week && !fit };
+}
+
+function ntDates(line, hint, todayStr) {
+  const out = [], re = /(?:(\d{4})\s*[年/.-]\s*)?(\d{1,2})\s*(?:月|[/.])\s*(\d{1,2})(?!\d|:|時)\s*日?\s*(?:\(\s*([日月火水木金土])[^)]{0,8}\)|([日月火水木金土])曜)?/g;
+  let m;
+  const push = (y, mo, d, w, from, to) => { const r = ntResolve(mo, d, y, w, hint, todayStr); if (r) out.push(Object.assign(r, { from, to })); };
+  while ((m = re.exec(line))) {
+    const y = Number(m[1]) || 0, mo = Number(m[2]);
+    push(y, mo, Number(m[3]), m[4] || m[5], m.index, re.lastIndex);
+    let c; // 「1/4(月)・11(月祝)」のように、2つ目から月がないとき
+    const more = /^\s*[・、,&と]\s*(\d{1,2})(?:\s*日\s*(?:\(\s*([日月火水木金土])[^)]{0,8}\))?|\s*\(\s*([日月火水木金土])[^)]{0,8}\))/;
+    while ((c = more.exec(line.slice(re.lastIndex)))) { const at = re.lastIndex; re.lastIndex = at + c[0].length; push(y, mo, Number(c[1]), c[2] || c[3], at, re.lastIndex); }
+  }
+  return out;
+}
+
+function ntTimes(line) {
+  const one = '(午前|午後|am|pm)?\\s*(\\d{1,2})(?::(\\d{2})|時(?:\\s*(\\d{1,2})分|(半))?)\\s*(am|pm)?';
+  const conv = (a) => {
+    let hh = Number(a[1]); const mm = Number(a[2] || a[3] || (a[4] ? 30 : 0)), ap = a[0] || a[5];
+    if (/午後|pm/.test(ap || '') && hh < 12) hh += 12;
+    if (/午前|am/.test(ap || '') && hh === 12) hh = 0;
+    return hh < 24 && mm < 60 ? ntPad(hh) + ':' + ntPad(mm) : '';
+  };
+  const s = line.toLowerCase(), ranges = [], singles = [];
+  const rest = s.replace(new RegExp(one + '\\s*(?:[-~〜ー–—−]|から)\\s*(?:' + one + ')?', 'g'), (all, ...g) => {
+    const at = g[12], a = conv(g.slice(0, 6)), b = g[7] ? conv(g.slice(6, 12)) : '';
+    if (a && !NT_NOT_START.test(s.slice(0, at))) ranges.push({ start: a, end: b > a ? b : '' });
+    return ' '.repeat(all.length);
+  });
+  const re = new RegExp(one, 'g'); let m;
+  while ((m = re.exec(rest))) { const a = conv(m.slice(1, 7)); if (a && !NT_NOT_START.test(rest.slice(0, m.index)) && !/^\s*(?:まで|迄|開場|受付|集合|間)/.test(rest.slice(re.lastIndex))) singles.push({ start: a, end: '' }); }
+  return ranges.length ? ranges : singles.slice(0, 1);
+}
+
+function ntTitle(lines) {
+  const strip = (s) => s.replace(/[\p{Extended_Pictographic}\uFE0F\u200D\u20E3]/gu, '').replace(/^[\s☆★◆◇■□●○♪♡❤▼▽▶➡→※*＊=＝_\-–—~〜・|｜【［\[<《]+|[\s☆★◆◇■□●○♪♡❤※*＊=＝_\-–—~〜・|｜】］\]>》]+$/gu, '').trim();
+  for (const l of lines) { const m = /^\W*(?:タイトル|テーマ|イベント名|会議名|トピック|topic|件名)\s*[:：]\s*(.+)$/iu.exec(l); if (m && strip(m[1])) return strip(m[1]).slice(0, 80); }
+  const skip = /^(?:@|https?:|お疲れ|おつかれ|こんにち|こんばん|おはよう|みなさ|皆さ|皆様|いつも|日時|日程|時間|場所|会場|\d{1,2}:\d{2}\s)|招待しています/i;
+  const pick = lines.map(strip).filter((l) => l && !skip.test(l) && ntPlain(l).replace(/[\d年月日時分曜祝火水木金土]/g, ''));
+  return (pick[0] || '').slice(0, 80);
+}
+
+function ntKind(s) {
+  return /説明会/.test(s) ? '事業説明会' : /勉強会|セミナー|研修|講座/.test(s) ? '勉強会' : /個別/.test(s) ? '個別相談' : /ミーティング|mtg|会議|定例/i.test(s) ? 'ミーティング' : '';
+}
+
+function readNotice(text, todayStr) {
+  const raw = String(text || '').replace(/\r\n?/g, '\n').slice(0, 20000);
+  const links = (raw.match(/https?:\/\/[^\s<>"'」』）)\]】]+/g) || []).filter((u, i, a) => a.indexOf(u) === i);
+  const zoom = links.filter((u) => /^https:\/\/(?:[\w-]+\.)*zoom\.(?:us|com)\/(?:j|my|w|s)\//i.test(u))[0] || '';
+  const others = links.filter((u) => u !== zoom);
+  const lines = raw.replace(/https?:\/\/\S+/g, ' ').split('\n').map((l) => l.normalize('NFKC').trim());
+  const hint = Number((/(20\d{2})\s*年/.exec(lines.join('\n')) || [])[1]) || 0;
+  const out = { title: ntTitle(raw.replace(/https?:\/\/\S+/g, ' ').split('\n').map((l) => l.trim())), kind: '', zoom, link: others[0] || '', links: others, place: '', online: null, deadline: '', deadlineText: '', events: [], notes: [] };
+  out.kind = ntKind(lines.join('\n'));
+  let waiting = [], last = null;
+  const add = (d, t) => {
+    const e = { date: d.date, start: t ? t.start : '', end: t ? t.end : '', notes: [] };
+    if (d.bad) e.notes.push('文に書かれた曜日と、日付が合いません。日付を確かめてください');
+    if (!out.events.some((x) => x.date === e.date && x.start === e.start)) out.events.push(e);
+  };
+  lines.forEach((line) => {
+    if (!line) return;
+    const place = /^\W*(?:場所|会場|開催場所)\s*[:：]?\s*(.+)$/u.exec(line) || /^\W*📍\s*(.+)$/u.exec(line);
+    if (place && !out.place && !/zoom|オンライン/i.test(place[1])) out.place = place[1].slice(0, 200);
+    const dates = ntDates(line, hint, todayStr);
+    const span = /\d.*(?:から|[-~〜–—]).*\d.*(?:まで|迄)/.test(line) && !/締め?切|〆切|しめきり|期限/.test(line); // 「10時から11時まで」は締め切りではない
+    if (!span && NT_DEADLINE.test(line)) { // 締め切りの日は、予定にしない
+      if (dates.length) { if (!out.deadline) { out.deadline = dates[dates.length - 1].date; out.deadlineText = line.slice(0, 120); if (dates[dates.length - 1].bad) out.notes.push('締め切りの曜日と日付が合いません'); } return; }
+      if (/締め?切|〆切|しめきり|期限/.test(line)) { out.notes.push('締め切りのような文がありますが、日付を読めませんでした：' + line.slice(0, 60)); return; }
+    }
+    let rest = line; dates.forEach((d) => { rest = rest.slice(0, d.from) + ' '.repeat(d.to - d.from) + rest.slice(d.to); });
+    const times = ntTimes(rest);
+    if (dates.length > 1 && dates.some((d, i) => i && /^\s*[-~〜–]\s*$/.test(line.slice(dates[i - 1].to, d.from)))) out.notes.push('「' + line.slice(0, 40) + '」は期間かもしれません。間の日は入れていません');
+    waiting = waiting.concat(dates);
+    if (times.length) {
+      if (waiting.length) { waiting.forEach((d) => times.forEach((t) => add(d, t))); waiting = []; }
+      last = times;
+    }
+  });
+  waiting.forEach((d) => (last || [null]).forEach((t) => add(d, t))); // 時間が先に書いてあるとき／時間がないとき
+  if (last && last.length && !out.events.length) out.notes.push('時間は読めましたが、日付が見つかりませんでした');
+  out.events.sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
+  out.online = zoom || /zoom|オンライン|ライン通話|google\s*meet|teams/i.test(raw) ? true : out.place ? false : null;
+  return out;
+}
+
+// 今ある予定とのかぶり。level：same（同じ予定らしい）／moved（同じ名前・同じ日で時間が違う）／time（時間が重なる）／name（同じ名前が別の日にある）／''
+function findSame(e, list) {
+  const min = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  const span = (x) => { const a = min(x.start); return [a, x.end && x.end > x.start ? min(x.end) : a + 60]; };
+  const name = ntPlain(e.title);
+  const likeName = (t) => { const p = ntPlain(t); return !!p && !!name && (p === name || (Math.min(p.length, name.length) >= 5 && (p.indexOf(name) >= 0 || name.indexOf(p) >= 0))); };
+  const found = { same: null, moved: null, time: null, name: null };
+  (list || []).forEach((m) => {
+    const sameDay = m['日付'] === e.date, like = likeName(m['タイトル']) || (!!e.zoom && m['Zoomリンク'] === e.zoom && sameDay);
+    const x = { start: m['開始'] || '', end: m['終了'] || '' };
+    if (sameDay && like && (!e.start || !x.start || x.start === e.start)) found.same = found.same || m;
+    else if (sameDay && like) found.moved = found.moved || m;
+    else if (sameDay && e.start && x.start && m['出欠'] !== '出席しない') { const a = span(e), b = span(x); if (a[0] < b[1] && b[0] < a[1]) found.time = found.time || m; }
+    else if (!sameDay && likeName(m['タイトル']) && m['日付'] >= (e.today || '')) found.name = found.name || m;
+  });
+  const level = ['same', 'moved', 'time', 'name'].filter((k) => found[k])[0] || '';
+  return { level, item: level ? found[level] : null };
+}
 /* ---- js/front.js ---- */
 /* GitHub から出す画面だけの部分：窓口（Apps Script の doPost）との通信と、端末の登録　作成：2026-12-30
  * Google から出す画面では FRONT が false になり、ここは働かない
@@ -327,7 +454,7 @@ function forgetAll() {
   Object.keys(S).forEach((k) => { S[k] = Array.isArray(S[k]) ? [] : null; });
   Object.assign(S, { kindMap: {}, counts: {}, lists: {} });
   stack.length = 0;
-  pasteText = ''; pasteResult = null; partnerChosen = ''; lastOpened = null; // 貼りかけの文・選んだ相手役も消す
+  noticeText = ''; noticeResult = null; pasteText = ''; pasteResult = null; partnerChosen = ''; lastOpened = null; // 貼りかけの文・選んだ相手役も消す
 }
 
 // 合言葉を入れる画面。まだ決まっていなければ、決める画面
@@ -1053,6 +1180,7 @@ ROUTES.home = async function () {
     monthSummary().catch(() => null),
     nextMeetings(2).catch(() => [])
   ]);
+  const deadlines = await deadlineStrip().catch(() => null);
   const strip = h('div'), pickCount = h('small', null, '縁つむぎ');
   const showPickups = (pk) => {
     const el = pickupStrip(pk);
@@ -1065,6 +1193,7 @@ ROUTES.home = async function () {
     h('div', { class: 'hero' },
       h('button', { class: 'lock-btn', onclick: lockNow }, '今すぐ鍵をかける'),
       h('h1', null, '次は、誰に届ける？')),
+    deadlines,
     goalsCard(),
     coachBlock(),
     h('div', { class: 'quick' },
@@ -1075,7 +1204,8 @@ ROUTES.home = async function () {
       h('div', { class: 'section-title' }, '次の予定',
         h('button', { class: 'linkbtn inline', onclick: () => go('meetings') }, 'すべて見る ›')),
       nm.length ? nm.map((m) => meetingCard(m, { withDay: true }))
-        : h('button', { class: 'card', onclick: () => go('new/meeting') }, h('div', { class: 'p' }, 'これからの予定はありません。タップして入れる'))),
+        : h('button', { class: 'card', onclick: () => go('new/meeting') }, h('div', { class: 'p' }, 'これからの予定はありません。タップして入れる')),
+      noticeButton()),
     ms ? h('button', { class: 'month-strip', onclick: () => go('appo') },
       h('span', { class: 'lb' }, Number(today().slice(5, 7)) + '月のアポ'),
       h('span', null, h('b', null, String(ms.done)), ' 件実施'),
@@ -1503,6 +1633,7 @@ ROUTES.meetings = async function (mode, date) {
     !past ? h('div', { class: 'att-legend' },
       h('span', { class: 'att-go' }, '出席予定'), h('span', { class: 'att-maybe' }, '迷っている'), h('span', { class: 'att-no' }, '出席しない')) : null,
     list.length ? box : h('div', { class: 'empty-box' }, past ? '終わった予定はありません。' : 'これからの予定はありません。右下の「＋予定」から入れましょう。'),
+    !past ? noticeButton() : null,
     h('button', { class: 'linkbtn', onclick: () => (past ? back() : go('meetings/past')) }, past ? 'これからの予定に戻る' : '終わった予定を見る'),
     !past ? calendarPanel() : null,
     h('button', { class: 'fab', onclick: () => go('new/meeting') }, '＋予定'));
@@ -1523,6 +1654,7 @@ function meetingCard(m, opts) {
         m['種類'] ? h('span', { class: 'tag' }, m['種類']) : null),
       h('div', { class: 'mt-title' }, m['タイトル'] || '（題名なし）'),
       h('div', { class: 'mt-where' }, online ? '💻 オンライン' : '📍 リアル' + (m['場所'] ? '：' + m['場所'] : ''))));
+    const dl = deadlineBadge(m); if (dl) card.appendChild(dl);
     if (online && m['Zoomリンク'] && a !== '出席しない') card.appendChild(zoomButton(m['Zoomリンク']));
     card.appendChild(attendButtons(m, () => { draw(); if (opts.onChange) opts.onChange(); }));
     if (!opts.withDay) card.appendChild(h('button', { class: 'mt-copy', onclick: () => copyMeeting(m) }, 'コピーして新しい予定を作る'));
@@ -1621,6 +1753,142 @@ function copyMeeting(m) {
   values['出欠'] = '出席予定';
   setPreset('meeting', values, '「' + (m['タイトル'] || '予定') + '」をコピーしました。新しい日付を選び、必要なら時刻も直して保存してください。元の予定はそのまま残ります。');
   go('new/meeting');
+}
+function noticeButton() { return h('button', { class: 'btn ghost nt-open', onclick: () => go('notice') }, '📋 LINEの案内を貼って入れる'); }
+/* ---- js/views/notice.js ---- */
+/* 「LINEの案内を貼る」画面　作成：2026-12-30
+ * 貼る → 日付ごとの予定に分ける → かぶりをお知らせ → 直す・外す → まとめて保存。確かめるまで何も保存しない */
+let noticeText = '', noticeResult = null;
+
+ROUTES.notice = async function () {
+  if (!noticeResult) return noticeForm();
+  forget('meeting'); // ほかの端末で入れた予定も見て、かぶりを調べるため、読み直す
+  return noticeConfirm(noticeResult, await loadList('meeting'));
+};
+
+function noticeForm() {
+  const ta = h('textarea', { rows: 12, 'aria-label': '案内の文', placeholder: 'LINEの案内を、そのまま全部貼ってください' });
+  ta.value = noticeText;
+  ta.addEventListener('input', () => { noticeText = ta.value; });
+  const read = () => {
+    if (!ta.value.trim()) { toast('文を貼ってください', true); ta.focus(); return; }
+    noticeText = ta.value;
+    noticeResult = readNotice(noticeText, today());
+    render();
+  };
+  const canPaste = !!(navigator.clipboard && navigator.clipboard.readText);
+  const pasteBtn = h('button', { class: 'btn', onclick: async () => {
+    try { const t = await navigator.clipboard.readText(); if (!t.trim()) throw new Error(); ta.value = t; read(); }
+    catch (e) { toast('自動で貼れませんでした。欄を長押しして貼ってください', true); ta.focus(); }
+  } }, 'コピーした文を貼って読み取る');
+  return h('div', { class: 'page' }, topbar('LINEの案内を貼る'),
+    h('div', { class: 'form' },
+      h('p', { class: 'coach-note' }, 'LINEで案内を長押しして「コピー」し、ここに貼ります。日付の数だけ予定を作ります。文はAIには送りません。次の画面で確かめるまで、何も保存しません。'),
+      canPaste ? pasteBtn : null, ta,
+      h('div', { class: 'actions' }, h('button', { class: 'btn' + (canPaste ? ' ghost' : ''), onclick: read }, '読み取る'))));
+}
+
+const NOTICE_SAME = {
+  same: (m) => '同じ予定が、もう入っています。チェックを外しておきました',
+  moved: (m) => '同じ名前の予定が、同じ日の ' + m['開始'] + ' にあります。時間の変更かもしれません。チェックを外しておきました',
+  time: (m) => '同じ時間に「' + (m['タイトル'] || '別の予定') + '」（' + m['開始'] + (m['終了'] ? '–' + m['終了'] : '') + '）があります',
+  name: (m) => '同じ名前の予定が、' + dayLabel(m['日付']) + ' にもあります（日にちは別です）'
+};
+
+function noticeConfirm(r, list) {
+  const field = (n) => kindOf('meeting').fields.filter((f) => f.name === n)[0];
+  const input = (n, v) => { const el = inputFor(field(n), v || '', null); return { el, wrap: h('label', { class: 'f' }, h('span', null, n), el, el._dl || null) }; };
+  const common = {}; // どの日にも同じ内容で入るもの
+  const start = { 'タイトル': r.title, '種類': r.kind, 'Zoomリンク': r.zoom, '場所': r.place, '関連リンク': r.link, '締め切り': r.deadline, '内容': noticeText.trim() };
+  Object.keys(start).forEach((n) => { common[n] = input(n, start[n]); });
+  common['内容'].el.rows = 5;
+  const online = h('select', null, ['オンライン', 'リアル'].map((o) => h('option', { value: o }, o)));
+  online.value = r.online === false ? 'リアル' : 'オンライン';
+  const events = r.events.length ? r.events : [{ date: '', start: '', end: '', notes: ['日付を読めませんでした。入れてください'] }];
+  const rows = events.map((e) => {
+    const d = input('日付', e.date), s = input('開始', e.start), t = input('終了', e.end);
+    const box = h('input', { type: 'checkbox', 'aria-label': 'この日を保存する' }), note = h('div'), head = h('b');
+    box.checked = true;
+    const el = h('section', { class: 'paste-card' }, h('label', { class: 'paste-head' }, box, head, h('span', null, '入れる')), note, h('div', { class: 'nt-row' }, d.wrap, s.wrap, t.wrap));
+    const row = { el, box, d: d.el, s: s.el, t: t.el, level: '' };
+    row.check = () => { // 直すたびに、かぶりを調べ直す
+      const f = findSame({ title: common['タイトル'].el.value, zoom: common['Zoomリンク'].el.value, date: d.el.value, start: s.el.value, end: t.el.value, today: today() }, list);
+      if (f.level !== row.level) { if (f.level === 'same' || f.level === 'moved') box.checked = false; else if (row.level === 'same' || row.level === 'moved') box.checked = true; }
+      row.level = f.level;
+      head.textContent = d.el.value ? dayLabel(d.el.value) + ' ' + s.el.value : '日付なし';
+      note.replaceChildren(...e.notes.map((x) => h('p', { class: 'copy-note' }, x)),
+        ...(!s.el.value ? [h('p', { class: 'copy-note' }, '開始の時間が書かれていません。入れてください')] : []),
+        ...(f.level ? [h('p', { class: 'copy-note same-' + f.level }, NOTICE_SAME[f.level](f.item), ' ', h('button', { class: 'linkbtn inline', type: 'button', onclick: () => go('item/meeting/' + f.item['ID']) }, '見る'))] : []));
+      el.classList.toggle('off', !box.checked); count();
+    };
+    box.addEventListener('change', () => { el.classList.toggle('off', !box.checked); count(); });
+    [d.el, s.el, t.el].forEach((x) => x.addEventListener('change', row.check));
+    return row;
+  });
+  const btn = h('button', { class: 'btn', onclick: save });
+  function count() { const n = rows.filter((x) => x.box.checked).length; btn.textContent = n ? n + ' 件を保存' : '保存するものがありません'; }
+  [common['タイトル'].el, common['Zoomリンク'].el].forEach((x) => x.addEventListener('change', () => rows.forEach((y) => y.check())));
+  rows.forEach((x) => x.check());
+  async function save() {
+    const pick = rows.filter((x) => x.box.checked);
+    if (!pick.length) { toast('入れる日にチェックを付けてください', true); return; }
+    if (!common['タイトル'].el.value.trim()) { toast('タイトルを入れてください', true); common['タイトル'].el.focus(); return; }
+    for (const x of pick) {
+      const bad = !x.d.value ? [x.d, '日付を入れてください'] : !x.s.value ? [x.s, '開始の時間を入れてください'] : x.t.value && x.t.value <= x.s.value ? [x.t, '終了は、開始より後にしてください'] : null;
+      if (bad) { toast(bad[1], true); bad[0].scrollIntoView({ block: 'center' }); bad[0].focus(); return; }
+    }
+    const base = { '形式': online.value, '出欠': '出席予定' };
+    Object.keys(common).forEach((n) => { base[n] = common[n].el.value; });
+    if (base['締め切り']) base['締め切りの用事'] = 'まだ';
+    btn.disabled = true;
+    try {
+      // force：かぶりのお知らせを見たうえで、チェックを付けたもの
+      const res = await api('saveMeetings', pick.map((x) => ({ values: Object.assign({}, base, { '日付': x.d.value, '開始': x.s.value, '終了': x.t.value }), force: x.level === 'same' })));
+      forget('meeting'); S.needRefresh = true;
+      noticeText = ''; noticeResult = null;
+      toast(res.saved + ' 件を入れました' + (res.skipped ? '（同じ予定 ' + res.skipped + ' 件は入れませんでした）' : ''));
+      syncLater();
+      go('meetings/list', { replace: true });
+    } catch (e) { toast(e.message, true); btn.disabled = false; }
+  }
+  return h('div', { class: 'page' }, topbar('保存する前に確かめる'),
+    h('p', { class: 'coach-note' }, 'まだ保存していません。違う所を直してから、いちばん下の「保存」を押してください。'),
+    r.notes.map((s) => h('p', { class: 'copy-note' }, s)),
+    r.links.length > 1 ? h('p', { class: 'copy-note' }, 'リンクが ' + r.links.length + ' つあります。1つ目を「関連リンク」に入れました。ほかは「内容」に残っています') : null,
+    h('div', { class: 'form' },
+      common['タイトル'].wrap,
+      h('div', { class: 'section-title' }, '日にち（' + rows.length + '）'), rows.map((x) => x.el),
+      h('div', { class: 'section-title' }, 'どの日にも同じ内容で入るもの'),
+      common['締め切り'].wrap, r.deadlineText ? h('p', { class: 'coach-note' }, '文：「' + r.deadlineText + '」') : null,
+      h('label', { class: 'f' }, h('span', null, '形式'), online),
+      ['Zoomリンク', '関連リンク', '場所', '種類', '内容'].map((n) => common[n].wrap)),
+    h('div', { class: 'actions' }, h('button', { class: 'btn ghost', onclick: () => { noticeResult = null; render(); } }, '貼り直す'), btn));
+}
+
+/* ---------- 締め切り ---------- */
+function deadlineOpen(m) { return !!m['締め切り'] && m['締め切りの用事'] !== '済み' && m['出欠'] !== '出席しない' && mtUpcoming(m); }
+function daysLeft(d) { return Math.round((new Date(d + 'T00:00:00') - new Date(today() + 'T00:00:00')) / 86400000); }
+function deadlineLabel(d) { const n = daysLeft(d); return n < 0 ? 'しめきりを過ぎました' : n === 0 ? '今日がしめきり' : n === 1 ? '明日がしめきり' : 'しめきりまで あと' + n + '日'; }
+function deadlineBadge(m) {
+  if (!deadlineOpen(m)) return null;
+  return h('div', { class: 'dl-badge' + (daysLeft(m['締め切り']) <= 3 ? ' near' : '') }, '⏰ ' + deadlineLabel(m['締め切り']) + '（' + dayLabel(m['締め切り']).replace(/^(今日|明日) /, '') + '）');
+}
+// ホーム：まだ済んでいない締め切り。同じ案内の予定（名前と締め切りが同じ）は、1つにまとめる
+async function deadlineStrip() {
+  const groups = {};
+  (await loadList('meeting')).filter(deadlineOpen).forEach((m) => { const k = m['締め切り'] + ntPlain(m['タイトル']); (groups[k] = groups[k] || []).push(m); });
+  const keys = Object.keys(groups).sort();
+  if (!keys.length) return null;
+  return h('section', { class: 'dl-strip', 'aria-label': 'しめきり' }, keys.slice(0, 5).map((k) => {
+    const m = groups[k][0];
+    const done = h('button', { class: 'btn ghost', onclick: async () => {
+      done.disabled = true;
+      try { await api('setDeadlineDone', groups[k].map((x) => x['ID'])); forget('meeting'); S.needRefresh = true; toast('済みにしました'); render(); }
+      catch (e) { toast(e.message, true); done.disabled = false; }
+    } }, '済み');
+    return h('div', { class: 'dl-row' + (daysLeft(m['締め切り']) <= 3 ? ' near' : '') },
+      h('button', { class: 'dl-main', onclick: () => go('item/meeting/' + m['ID']) }, h('b', null, '⏰ ' + deadlineLabel(m['締め切り'])), h('span', null, m['タイトル'])), done);
+  }));
 }
 /* ---- js/views/paste.js ---- */
 /* AIのまとめを貼る画面　作成：2026-12-30
@@ -2032,6 +2300,7 @@ async function plannerView(view, date, force) {
     !week && days[0].allDay ? h('p', { class: 'pl-note' }, '終日の予定があります（下の「空き」は、終日の予定を引かずに数えています）') : null,
     weekHeads, line,
     calendarPanel(),
+    noticeButton(),
     h('button', { class: 'fab', onclick: () => { setPreset('meeting', { '日付': date }); go('new/meeting'); } }, '＋予定'));
   page.scrollTarget = target && target.el;
   return page;
