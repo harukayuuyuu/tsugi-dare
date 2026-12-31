@@ -433,7 +433,7 @@ async function keyedCall(name, args) {
     try { r = await rawCall('appCall', used, name, args); } catch (e) { if (e.unregistered && used === K.session) lockNow(); throw e; } // 登録を消された端末：中身を消す
     if (!r.locked) {
       K.called = Date.now();
-      if (/^(save|delete|add|remove|set)/.test(name)) S.changed = (S.changed || 0) + 1; // 書き換えた：待っている間に届く古いデータを使わないため
+      if (/^(save|delete|add|remove|set|undo)/.test(name)) S.changed = (S.changed || 0) + 1; // 書き換えた：待っている間に届く古いデータを使わないため
       return r.value;
     }
     if (used === K.session) lockScreen(true);
@@ -476,7 +476,7 @@ function forgetAll() {
   Object.keys(S).forEach((k) => { S[k] = Array.isArray(S[k]) ? [] : null; });
   Object.assign(S, { kindMap: {}, counts: {}, lists: {} });
   stack.length = 0;
-  noticeText = ''; noticeResult = null; pasteText = ''; pasteResult = null; partnerChosen = ''; lastOpened = null; // 貼りかけの文・選んだ相手役も消す
+  noticeText = ''; noticeResult = null; pasteText = ''; pasteResult = null; pasteDone = null; partnerChosen = ''; lastOpened = null; // 貼りかけの文・選んだ相手役も消す
 }
 
 // 合言葉を入れる画面。まだ決まっていなければ、決める画面
@@ -897,7 +897,7 @@ async function editView(key, id) {
     inputs[f.name] = el;
     const custom = el.classList.contains('widget'); // ボタンが並ぶ入力欄は label で包まない（題名を押すと1つ目が押されるため）
     return h(custom ? 'div' : 'label', { class: 'f' },
-      h('span', null, f.name, f.required ? h('em', { class: 'req' }, '必須') : null),
+      h('span', null, f.name === '用途' && menuOf(k, it || preset) === '自己紹介' ? '場面' : f.name, f.required ? h('em', { class: 'req' }, '必須') : null),
       f.hint ? h('small', null, f.hint) : null,
       el,
       el._dl || null);
@@ -949,7 +949,7 @@ async function editView(key, id) {
   };
 
   return h('div', { class: 'page' },
-    topbar((id ? '編集：' : '新規作成：') + k.menu),
+    topbar((id ? '編集：' : '新規作成：') + menuOf(k, it || preset)),
     note ? h('p', { class: 'copy-note' }, note) : null,
     h('form', { class: 'form', onsubmit: onSubmit, novalidate: true },
       fields,
@@ -1198,10 +1198,12 @@ ROUTES.home = async function () {
   // ほかの画面で保存・削除したあとは、先に画面を出し、最近のもの・件数はあとから入れかえる
   if (S.needRefresh) refreshLater();
   // 今月のアポの集計と次の予定は、最初に届いた一覧から出す。注目の人（縁つむぎ）は、待たずにあとから入れる
-  const [ms, nm] = await Promise.all([
+  const [ms, nm, sentences] = await Promise.all([
     monthSummary().catch(() => null),
-    nextMeetings(2).catch(() => [])
+    nextMeetings(2).catch(() => []),
+    loadList('sentence').catch(() => [])
   ]);
+  const intros = sentences.filter(isIntro).length;
   const deadlines = await deadlineStrip().catch(() => null);
   const strip = h('div'), pickCount = h('small', null, '縁つむぎ');
   const showPickups = (pk) => {
@@ -1238,8 +1240,9 @@ ROUTES.home = async function () {
     searchBox(''),
     h('div', { class: 'section-title' }, 'メニュー'),
     h('div', { class: 'menu' },
-      S.kinds.map((k) => h('button', { onclick: () => go(k.key === 'record' ? 'appo' : k.key === 'meeting' ? 'meetings' : 'list/' + k.key) },
-        k.menu, k.quiet ? null : h('small', null, (S.counts[k.key] || 0) + ' 件'))),
+      S.kinds.map((k) => [k.key === 'sentence' ? h('button', { onclick: () => go('intro') }, '自己紹介', h('small', null, intros + ' 件')) : null,
+        h('button', { onclick: () => go(k.key === 'record' ? 'appo' : k.key === 'meeting' ? 'meetings' : 'list/' + k.key) },
+          k.menu, k.quiet ? null : h('small', null, (k.key === 'sentence' ? sentences.length - intros : S.counts[k.key] || 0) + ' 件'))]),
       h('button', { onclick: () => go('pickups') }, '★ 注目の人', pickCount)),
     h('div', { class: 'section-title' }, '最近更新したもの'),
     recentCards(),
@@ -1294,7 +1297,7 @@ function recentCards() {
     const k = kindOf(r.key);
     return h('button', { class: 'card', onclick: () => go('item/' + r.key + '/' + r.id) },
       h('div', { class: 't' }, r.title || '（題名なし）'),
-      h('div', { class: 'm' }, h('span', { class: 'tag' }, k.menu), (r.updated || '').slice(0, 16)));
+      h('div', { class: 'm' }, h('span', { class: 'tag' }, isIntroId(r.key, r.id) ? '自己紹介' : k.menu), (r.updated || '').slice(0, 16)));
   }));
 }
 
@@ -1345,6 +1348,11 @@ const INTRO_MODES = [
   { label: '「何してるの？」と聞かれて', use: '自己紹介（「何してるの？」と聞かれて）' }
 ];
 const introState = { mode: 0, pcm: '' }; // 選んだものを覚えておく
+// 自己紹介は「文章例」シートの中の、用途が自己紹介のもの。画面では文章例と分けて見せる（2026-12-31）
+function isIntro(it) { return !!it && INTRO_MODES.some((m) => m.use === it['用途']); }
+function menuOf(k, it) { return k.key === 'sentence' && isIntro(it) ? '自己紹介' : k.menu; }
+// 番号だけわかるとき（検索・最近更新したもの）。覚えている一覧から探す
+function isIntroId(key, id) { return key === 'sentence' && (S.lists.sentence || []).some((it) => it['ID'] === id && isIntro(it)); }
 
 ROUTES.intro = async function () {
   const [sentences, words] = await Promise.all([loadList('sentence'), loadList('word'), loadPcmLinks()]);
@@ -1371,11 +1379,11 @@ ROUTES.intro = async function () {
     const note = introState.pcm ? '（「' + introState.pcm + '」と関連でつないだものだけ）' : '';
 
     body.textContent = '';
-    body.appendChild(h('div', { class: 'section-title' }, '文章例 ' + ss.length + ' 件' + note));
+    body.appendChild(h('div', { class: 'section-title' }, '自己紹介 ' + ss.length + ' 件' + note));
     body.appendChild(ss.length
       ? h('div', { class: 'cards' }, ss.map((s) => introCard(s)))
       : h('div', { class: 'empty-box' }, introState.pcm
-        ? 'このタイプとつないだ文章例はありません。文章例の詳細画面の「＋関連を追加」で PCMタイプとつなげると、ここに出ます。'
+        ? 'このタイプとつないだ自己紹介はありません。自己紹介の詳細画面の「＋関連を追加」で PCMタイプとつなげると、ここに出ます。'
         : 'まだありません。下のボタンから作りましょう。'));
     body.appendChild(h('button', { class: 'bigbtn sub wide', onclick: () => { setPreset('sentence', { '用途': use }); go('new/sentence'); } }, '＋この場面の自己紹介を書く'));
     body.appendChild(h('div', { class: 'section-title' }, '自己紹介向けのワード ' + ws.length + ' 件' + note));
@@ -1417,7 +1425,7 @@ ROUTES.item = async function (key, id) {
   const rows = k.fields.filter((f) => f.name !== k.title).map((f) => {
     const v = it[f.name];
     return h('div', { class: 'row' },
-      h('div', { class: 'lb' }, f.name),
+      h('div', { class: 'lb' }, f.name === '用途' && menuOf(k, it) === '自己紹介' ? '場面' : f.name),
       v ? valueView(f, v) : h('div', { class: 'v none' }, '（未記入）'));
   });
 
@@ -1433,9 +1441,9 @@ ROUTES.item = async function (key, id) {
   };
 
   return h('div', { class: 'page' },
-    topbar(k.menu),
+    topbar(menuOf(k, it)),
     h('div', { class: 'detail' },
-      h('div', { class: 'kind' }, h('span', { class: 'tag' }, k.menu), ' ', it['ID']),
+      h('div', { class: 'kind' }, h('span', { class: 'tag' }, menuOf(k, it)), ' ', it['ID']),
       h('h2', { class: 'dt' }, it[k.title] || '（題名なし）'),
       k.copy && it[k.copy] ? copyButton(it[k.copy], k.copy) : null,
       key === 'meeting' ? meetingTop(it) : null,
@@ -1549,11 +1557,11 @@ const listFilters = {}; // 種類ごとに、選んだ絞り込みを覚えて�
 
 ROUTES.list = async function (key) {
   const k = kindOf(key);
-  const items = await loadList(key);
+  const items = (await loadList(key)).filter((it) => key !== 'sentence' || !isIntro(it)); // 自己紹介は「自己紹介」の画面に出す
   const chosen = listFilters[key] || (listFilters[key] = {});
   // 絞り込みの一覧：filter の付いた項目 ＋「PCMタイプ」（関連でつないだもの。PCMタイプ・人物像の一覧には出さない）
   const fields = k.fields.filter((f) => f.filter).map((f) => ({
-    name: f.name, options: optionsOf(f, items), match: (it, v) => it[f.name] === v
+    name: f.name, options: optionsOf(f, items).filter((o) => key !== 'sentence' || !isIntro({ '用途': o })), match: (it, v) => it[f.name] === v
   }));
   if (key !== 'pcm' && key !== 'persona' && !k.quiet) {
     await loadPcmLinks();
@@ -1913,15 +1921,23 @@ async function deadlineStrip() {
   }));
 }
 /* ---- js/views/paste.js ---- */
-/* AIのまとめを貼る画面　作成：2026-12-30
- * 貼る → 項目ごとに分ける（ここでは何も保存しない）→ 直す・外す → 「保存」で選んだ分だけ登録
+/* まとめを貼る画面　作成：2026-12-30
+ * 2027-01-01 確認カードに作り替え（要件書：貼り付け機能_要件書.md）
+ * 貼る → 項目ごとのカードに分ける（ここでは何も保存しない）→ 1枚ずつ OK／直す／入れない → OK したものだけ保存
+ * カードの状態は it（1件分のデータ）に持たせる。ほかの画面を見て戻っても、鍵がかかっても続きから使える。画面を閉じると消える
  * 貼った文は textContent と入力欄の値としてだけ出す（HTML や命令として動かない） */
 
-const PASTE_NEED = '__need__'; // 選択肢をまだ選んでいない印
-let pasteText = '';            // 保存するまで、貼った文を覚えておく（戻っても消えない）
-let pasteResult = null;
+const PASTE_TYPES = ['自己紹介', '文章例', 'ワード', '切り返し', 'シチュエーション', '人物像', '届けた記録', '練習の記録', '今月の目標', '今週の目標'];
+const PASTE_SCENE = { name: '場面', type: 'select', required: true, options: ['聞かれる前', '何してるの？と聞かれて'] };
+let pasteText = '';     // 保存するまで、貼った文を覚えておく（戻っても消えない）
+let pasteResult = null; // { items: [it, …], unread }。it.state：''（未確認）／'ok'／'skip'
+
+let pasteDone = null;   // 保存した結果（結果の画面に出す）
+let pasteSeq = 0;
+function newId() { return window.crypto && crypto.randomUUID ? crypto.randomUUID() : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, (c) => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16)); }
 
 ROUTES.paste = function () {
+  if (pasteDone) return pasteFinished(pasteDone);
   return pasteResult ? pasteConfirm(pasteResult) : pasteForm();
 };
 
@@ -1932,115 +1948,278 @@ function pasteForm() {
   const btn = h('button', { class: 'btn', onclick: async () => {
     if (!ta.value.trim()) { toast('文を貼ってください', true); ta.focus(); return; }
     btn.disabled = true;
-    try { pasteResult = await api('previewPaste', ta.value); render(); }
-    catch (e) { toast(e.message, true); btn.disabled = false; }
+    try {
+      const r = await api('previewPaste', ta.value);
+      // 読めなかった所も、捨てずにカードにする
+      pasteResult = { items: r.unread.map((s) => pasteBroken(s)).concat(r.items.map((it) => pasteReady(it))) };
+      render();
+    } catch (e) { toast(e.message, true); btn.disabled = false; }
   } }, '読み取る');
   return h('div', { class: 'page' },
     topbar('AIのまとめを貼る'),
     h('div', { class: 'form' },
-      h('p', { class: 'coach-note' }, 'ChatGPTやClaudeが作った「【アプリ用】」の文を貼ってください。次の画面で確かめるまで、何も保存しません。'),
-      ta, h('div', { class: 'actions' }, btn)));
+      h('p', { class: 'coach-note' }, 'ChatGPTやClaudeが作った「【アプリ用】」の文を貼ってください。次の画面で「OK」にするまで、何も保存しません。'),
+      ta, h('p', { class: 'small-note' }, '相手は「Aさん」と書きます。本名や連絡先は入れません。'),
+      h('div', { class: 'actions' }, btn)),
+    pasteUndoBox());
 }
 
+/* ---------- カード1枚分のデータ ---------- */
+function pasteBroken(text) { return { uid: 'c' + (++pasteSeq), broken: true, text, type: '', state: '' }; }
+function pasteReady(it) {
+  it.uid = 'c' + (++pasteSeq);
+  it.state = it.same === 'exact' || it.same === 'twice' || it.same === 'keep' ? 'skip' : '';
+  it.mode = '';                                         // 似ているとき：add（新しく足す）／replace（前のものを書き換える）
+  it.open = !!(it.need.length || Object.keys(it.choose).length); // 選ぶ・書く欄があるカードは、最初から直せる形で出す
+  return it;
+}
+// 印：[種類, 見せる言葉]。印のないカードは null
+function pasteMark(it) {
+  if (it.broken) return ['broken', '読めませんでした'];
+  if (it.need.length || Object.keys(it.choose).length) return ['choose', '選んでください'];
+  if (it.same === 'exact' || it.same === 'keep') return ['same', '前と同じ'];
+  if (it.same === 'twice') return ['same', 'この文の中に同じものがあります'];
+  if (it.same === 'title') return ['like', '似ています'];
+  if (it.goal) return ['goal', it.now ? '目標が変わります' : '新しい目標'];
+  if (it.odd && it.odd.length) return ['check', '確かめてください'];
+  return null;
+}
+const PASTE_ORDER = ['broken', 'choose', 'like', 'check', 'goal', 'same'];
+function pasteRank(it) { const m = pasteMark(it); return m ? PASTE_ORDER.indexOf(m[0]) : PASTE_ORDER.length; }
+function pasteFieldOf(it, n) {
+  if (it.goal) return { name: n, type: 'long', required: true };
+  return n === '場面' ? PASTE_SCENE : kindOf(it.key).fields.filter((x) => x.name === n)[0];
+}
+function pastePlace(it) { return it.goal ? '目標（' + it.type + '）' : it.key === 'record' ? 'アポ帳' : it.type; }
+// OK にできない理由。なければ ''
+function pasteProblem(it) {
+  if (it.broken) return '先に、どの項目かを選んでください';
+  for (const n of Object.keys(it.values)) {
+    if (it.choose[n]) return '「' + n + '」を選んでください';
+    if (pasteFieldOf(it, n).required && !String(it.values[n]).trim()) return '「' + n + '」を' + (pasteFieldOf(it, n).type === 'select' ? '選んで' : '入れて') + 'ください';
+  }
+  if (it.same === 'title' && !it.mode) return '新しく足すか、前のものを書き換えるか、選んでください';
+  return '';
+}
+
+/* ---------- 確認の画面 ---------- */
 function pasteConfirm(r) {
-  const cards = r.items.map((it) => pasteCard(it));
-  const saveBtn = h('button', { class: 'btn', onclick: save }, '保存');
+  const items = r.items;
+  const saveBtn = h('button', { class: 'btn', onclick: save }), left = h('span', { class: 'pc-left' });
+  const allBtn = h('button', { class: 'btn ghost', onclick: okAll }), allNote = h('p', { class: 'small-note' });
+  const list = h('div', { class: 'form' });
+  const plain = () => items.filter((it) => !pasteMark(it) && !it.state); // 印がなく、まだ確かめていないカード
+  let cards = [];
+  const draw = () => { // 印のあるカードを上に。順番は、開いたときのまま動かさない（押した拍子にカードが動かないように）
+    if (!r.order || r.order.length !== items.length) r.order = items.map((it, i) => [pasteRank(it), i]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => items[x[1]]);
+    cards = r.order.map((it) => ({ it, el: pasteCard(it, count, replaceWith) }));
+    list.replaceChildren(...cards.map((c) => c.el));
+    count();
+  };
+  const replaceWith = (it, made) => { // 読めなかったカードを、選んだ項目のカードに置きかえる
+    items.splice(items.indexOf(it), 1, ...made);
+    r.order.splice(r.order.indexOf(it), 1, ...made);
+    draw();
+  };
+  // 印のないカードを、全部いちばん下まで見たか
+  const look = () => {
+    if (!list.isConnected || K.waiting) return;
+    cards.forEach((c) => { if (!c.it.seen && !pasteMark(c.it) && c.el.getBoundingClientRect().bottom <= window.innerHeight - bar.offsetHeight + 8) c.it.seen = true; });
+    count();
+  };
+  function count() {
+    const ok = items.filter((it) => it.state === 'ok').length, rest = items.filter((it) => !it.state).length, p = plain();
+    saveBtn.textContent = ok ? 'OKした ' + ok + ' 件を保存' : 'OKしたものはまだありません';
+    saveBtn.disabled = !ok;
+    left.textContent = rest ? '未確認 あと ' + rest + ' 枚' : '全部確かめました';
+    allBtn.hidden = !p.length;
+    allBtn.textContent = '印のない ' + p.length + ' 枚を、まとめてOK';
+    allBtn.disabled = p.some((it) => !it.seen);
+    allNote.hidden = !p.length || !allBtn.disabled;
+    allNote.textContent = '全部のカードを、下まで読むと押せます';
+  }
+  function okAll() {
+    const p = plain();
+    if (p.some((it) => !it.seen)) return;
+    p.forEach((it) => { if (!pasteProblem(it)) it.state = 'ok'; });
+    draw();
+    toast('まとめてOKにしました。まだ保存していません');
+  }
   async function save() {
-    const list = cards.filter((c) => c.checked());
-    if (!list.length) { toast('保存する項目にチェックを付けてください', true); return; }
-    for (const c of list) {
-      const bad = c.problem();
-      if (bad) { toast(bad.text, true); bad.el.scrollIntoView({ block: 'center' }); bad.el.focus(); return; }
-    }
-    const items = list.map((c) => c.data());
+    const picked = items.filter((it) => it.state === 'ok');
+    if (!picked.length) return;
     saveBtn.disabled = true;
+    // 番号は、保存が終わるまで同じものを使う（通信が切れて送り直しても、二重に入らないように）
+    r.batch = r.batch || newId();
+    const send = picked.map((it) => ({ uid: it.uid, type: it.type, values: it.values, replace: it.mode === 'replace' ? { id: it.old.id, updated: it.old.updated } : null }));
     try {
-      let res = await api('savePaste', items, false);
-      if (res.needsConfirm) {
-        if (!await confirmDialog(WEEK_GOAL_ASK, '「やめる」を押すと、まだ何も保存しません。', 'はい')) { saveBtn.disabled = false; return; }
-        res = await api('savePaste', items, true);
+      let sure = false, noUndo = false, res;
+      for (;;) {
+        res = await api('savePaste', send, sure, r.batch, noUndo);
+        if (res.needsConfirm) {
+          if (!await confirmDialog(WEEK_GOAL_ASK, '「やめる」を押すと、まだ何も保存しません。', 'はい')) { count(); return; }
+          sure = true;
+        } else if (res.needsNoUndo) {
+          if (!await confirmDialog('取り消しができない保存です', '書き換える前の文が長いので、控えを残せません。このまま保存しますか？', '保存する')) { count(); return; }
+          noUndo = true;
+        } else break;
       }
       res.keys.forEach(forget);
       S.needRefresh = true;
-      pasteText = ''; pasteResult = null;
-      toast(res.saved + ' 件を保存しました' + (res.kept ? '（継続の目標はそのまま）' : ''));
-      goHome();
-    } catch (e) { toast(e.message, true); saveBtn.disabled = false; }
+      // 入ったもの・「入れない」にしたものは外し、未確認と、入らなかったものは残す
+      const inIt = (it) => res.list.some((d) => d.uid === it.uid);
+      const rest = items.filter((it) => it.state !== 'skip' && !inIt(it) && (it.state !== 'ok' || res.failed.some((f) => f.uid === it.uid)));
+      res.failed.forEach((f) => { const it = items.filter((x) => x.uid === f.uid)[0]; if (it) { it.fail = f.message; it.state = ''; } });
+      pasteResult = rest.length ? { items: rest, after: true } : null;
+      if (!rest.length) pasteText = '';
+      pasteDone = res;
+      render();
+    } catch (e) { toast(e.message, true); count(); }
   }
-  return h('div', { class: 'page' },
-    topbar('保存する前に確かめる'),
-    h('p', { class: 'coach-note' }, 'まだ保存していません。直したり、チェックを外したりしてから「保存」を押してください。'),
-    r.unread.length ? h('section', { class: 'paste-unread' },
-      h('b', null, '読めませんでした'),
-      r.unread.map((s) => h('pre', null, s)),
-      h('small', null, 'この部分は保存されません。必要なら、貼り直す画面で直してください。')) : null,
-    cards.length ? h('div', { class: 'form' }, cards.map((c) => c.el)) : h('div', { class: 'empty-box' }, '読み取れた項目はありません。'),
-    h('div', { class: 'actions' },
-      h('button', { class: 'btn ghost', onclick: () => { pasteResult = null; render(); } }, '貼り直す'),
-      cards.length ? saveBtn : null));
+  const bar = h('div', { class: 'pc-bar' }, left, saveBtn);
+  const onScroll = () => { if (!list.isConnected && !K.waiting) { window.removeEventListener('scroll', onScroll); window.removeEventListener('resize', onScroll); return; } look(); };
+  draw();
+  setTimeout(() => { window.addEventListener('scroll', onScroll, { passive: true }); window.addEventListener('resize', onScroll); look(); }, 0);
+  return h('div', { class: 'page pc-page' },
+    topbar('読んで確かめる'),
+    h('p', { class: 'coach-note' }, 'まだ何も保存していません。1枚ずつ読んで、「OK」か「入れない」を選んでください。'),
+    items.length ? list : h('div', { class: 'empty-box' }, '読み取れた項目はありません。'),
+    allBtn, allNote,
+    h('button', { class: 'linkbtn', onclick: async () => {
+      if (items.some((it) => it.state === 'ok' || it.edited) && !await confirmDialog('貼り直しますか？', 'ここで選んだ「OK」や、直した内容は消えます。貼った文は残ります。', '貼り直す')) return;
+      pasteResult = null; render();
+    } }, '貼り直す'),
+    r.after ? pasteUndoBox() : null, // 一部だけ保存したあとは、ここからも前の保存を取り消せる
+    bar);
 }
 
-const PASTE_SAME = {
-  exact: '同じ内容がすでにあります。チェックを外しておきました',
-  twice: '同じ内容が、この文の中にもう1つあります。チェックを外しておきました',
-  title: '同じ名前のものがすでにあります。保存すると、別の1件として増えます'
-};
-
-// 確認画面の1件。checked・problem・data で、保存のときに中身を取り出す
-function pasteCard(it) {
-  const keep = it.same === 'keep';
-  const box = h('input', { type: 'checkbox' });
-  box.checked = !keep && it.same !== 'exact' && it.same !== 'twice';
-  const inputs = {};
-  const k = it.goal ? null : kindOf(it.key);
-  const fields = Object.keys(it.values).map((n) => {
-    const f = it.goal ? { name: n, type: 'long', required: true } : k.fields.filter((x) => x.name === n)[0];
-    const el = inputFor(f, it.values[n], null);
-    if (f.type === 'long') el.rows = Math.min(8, Math.max(2, it.values[n].split('\n').length + 1));
-    const need = it.need.indexOf(n) >= 0;
-    if (f.type === 'select' && (it.choose[n] || need)) {
-      el.insertBefore(h('option', { value: PASTE_NEED }, '選んでください'), el.firstChild);
-      el.value = PASTE_NEED;
-    }
-    inputs[n] = { f, el };
-    return h('label', { class: 'f' + (it.choose[n] || need ? ' need' : '') },
-      h('span', null, n, f.required ? h('em', { class: 'req' }, '必須') : null),
-      need ? h('small', null, '貼った文に書かれていません') : null,
-      it.choose[n] ? h('small', null, '貼った文は「' + it.choose[n] + '」。' + (f.type === 'date' ? '日付として読めませんでした' : '今の選択肢にありません')) : null,
-      el, el._dl || null);
-  });
-  const el = h('section', { class: 'paste-card' });
-  const mark = () => el.classList.toggle('off', !box.checked);
-  box.addEventListener('change', mark);
-  el.appendChild(keep
-    ? h('div', { class: 'paste-head' }, h('b', null, it.type), h('span', { class: 'tag' }, '継続'))
-    : h('label', { class: 'paste-head' }, box, h('b', null, it.type), h('span', null, '保存する')));
-  if (keep) {
-    el.appendChild(h('div', { class: 'sg-text' }, it.values['内容']));
-    el.appendChild(h('p', { class: 'coach-note' }, '今の目標と同じです。何も変えません。'));
-  } else {
-    if (PASTE_SAME[it.same]) el.appendChild(h('p', { class: 'copy-note' }, PASTE_SAME[it.same]));
-    it.notes.forEach((s) => el.appendChild(h('p', { class: 'copy-note' }, s)));
-    if (it.goal && it.now) el.appendChild(h('p', { class: 'coach-note' }, '今の内容：' + it.now + '（履歴に残ります）'));
-    fields.forEach((x) => el.appendChild(x));
-  }
-  mark();
-  return {
-    el,
-    checked: () => !keep && box.checked,
-    problem: () => {
-      for (const n of Object.keys(inputs)) {
-        const v = inputs[n].el.value;
-        if (v === PASTE_NEED || (inputs[n].f.required && !String(v).trim())) return { el: inputs[n].el, text: '■' + it.type + '：「' + n + '」を' + (v === PASTE_NEED ? '選んでください' : '入れてください') };
-      }
-      return null;
-    },
-    data: () => {
-      const values = {};
-      Object.keys(inputs).forEach((n) => { values[n] = inputs[n].el.value; });
-      return { type: it.type, values };
-    }
+/* ---------- カード1枚 ---------- */
+function pasteCard(it, changed, replaceWith) {
+  const el = h('section', { class: 'pc' });
+  const set = (state) => {
+    if (state === 'ok') { const bad = pasteProblem(it); if (bad) { toast(bad, true); if (!it.broken) { it.open = true; draw(); } return; } it.open = false; }
+    it.state = it.state === state ? '' : state;
+    draw(); changed();
   };
+  const draw = () => {
+    const m = pasteMark(it);
+    el.className = 'pc' + (m ? ' m-' + m[0] : '') + (it.state ? ' s-' + it.state : '');
+    el.replaceChildren(
+      h('div', { class: 'pc-head' }, h('b', null, it.type || '項目がわかりません'), m ? h('span', { class: 'pc-mark' }, m[1]) : null),
+      ...(it.broken ? broken() : body(m)),
+      h('div', { class: 'pc-btns', role: 'group', 'aria-label': 'このカードをどうするか' },
+        it.broken ? null : h('button', { class: 'pc-btn ok' + (it.state === 'ok' ? ' on' : ''), 'aria-pressed': String(it.state === 'ok'), onclick: () => set('ok') }, it.state === 'ok' ? '✓ OK' : 'OK'),
+        it.broken || it.same === 'keep' ? null : h('button', { class: 'pc-btn', onclick: () => { it.open = !it.open; if (it.open && it.state === 'ok') it.state = ''; draw(); changed(); } }, it.open ? '見る' : '直す'),
+        h('button', { class: 'pc-btn skip' + (it.state === 'skip' ? ' on' : ''), 'aria-pressed': String(it.state === 'skip'), onclick: () => set('skip') }, '入れない')));
+    if (it.same === 'keep') el.querySelector('.pc-btn.ok').remove(); // 今と同じ目標は、入れるものがない
+  };
+  const text = (label, v) => h('div', { class: 'pc-row' }, h('small', null, label), h('div', null, v));
+  const filled = (values) => Object.keys(values).filter((n) => String(values[n]).trim()).map((n) => text(n, values[n]));
+
+  // 読めなかったカード：元の文をそのまま出し、項目を選んでもらう
+  const broken = () => {
+    const sel = h('select', { 'aria-label': 'どの項目に入れるか' }, h('option', { value: '' }, '項目を選んでください'), PASTE_TYPES.map((t) => h('option', { value: t }, t)));
+    const ta = h('textarea', { rows: Math.min(8, it.text.split('\n').length + 1), 'aria-label': '元の文' });
+    ta.value = it.text;
+    ta.addEventListener('input', () => { it.text = ta.value; });
+    sel.addEventListener('change', async () => {
+      if (!sel.value) return;
+      sel.disabled = true;
+      try { replaceWith(it, (await api('rereadPaste', sel.value, it.text)).items.map((x) => Object.assign(pasteReady(x), { state: '', open: true }))); }
+      catch (e) { toast(e.message, true); sel.disabled = false; sel.value = ''; }
+    });
+    return [h('p', { class: 'small-note' }, '元の文です。どの項目かを選ぶと、直せるカードになります。'), ta, sel];
+  };
+
+  const body = (m) => {
+    const out = [h('div', { class: 'pc-place' }, '入る場所：' + pastePlace(it))];
+    if (it.fail) out.push(h('p', { class: 'copy-note same-same' }, '保存できませんでした：' + it.fail));
+    if (m && m[0] === 'same') out.push(h('p', { class: 'small-note' }, it.same === 'keep' ? '今の目標と同じです。何も変えません。' : '「入れない」にしてあります。OKにすると、同じものがもう1つ増えます。'));
+    it.notes.forEach((s) => out.push(h('p', { class: 'small-note' }, s)));
+    if (it.odd && it.odd.length) out.push(h('p', { class: 'small-note' }, '前の欄の続きとして読みました：' + it.odd.join(' ／ ')));
+    if (it.key === 'record') out.push(h('p', { class: 'small-note' }, '相手は「Aさん」と書きます。'));
+    if (it.goal && it.same !== 'keep' && it.now) out.push(h('div', { class: 'pc-old' }, text('今の内容（履歴に残ります）', it.now)));
+    if (it.same === 'title') {
+      const pick = (v, label) => h('button', { class: 'pc-btn' + (it.mode === v ? ' on' : ''), 'aria-pressed': String(it.mode === v), onclick: () => { it.mode = v; if (it.state === 'ok') it.state = ''; draw(); changed(); } }, label);
+      out.push(h('div', { class: 'pc-old' }, h('small', null, '前からあるもの（' + it.old.id + '）' + (it.old.count > 1 ? '　ほかに ' + (it.old.count - 1) + ' 件' : '')), filled(it.old.values)),
+        h('div', { class: 'pc-btns' }, pick('add', '新しく足す'), pick('replace', '前のものを書き換える')),
+        it.mode === 'replace' ? h('p', { class: 'small-note' }, '下の内容に書き換えます。下で空の欄は、前の内容を残します。') : null);
+    }
+    if (!it.open) out.push(...filled(it.values));
+    else Object.keys(it.values).forEach((n) => out.push(input(n)));
+    return out.filter(Boolean);
+  };
+
+  // 直すための入力欄。書くたびに it に入れる
+  const input = (n) => {
+    const f = pasteFieldOf(it, n), wasBad = !!(it.choose[n] || it.need.indexOf(n) >= 0);
+    const x = inputFor(f, it.values[n], null);
+    if (f.type === 'long') x.rows = Math.min(10, Math.max(2, it.values[n].split('\n').length + 1));
+    if (f.type === 'select' && it.choose[n]) { x.insertBefore(h('option', { value: PASTE_ASK }, '選んでください'), x.firstChild); x.value = PASTE_ASK; }
+    const why = it.choose[n] ? '貼った文は「' + it.choose[n] + '」。' + (f.type === 'date' ? '日付として読めませんでした' : '今の選択肢にありません') : wasBad ? '貼った文に書かれていません' : '';
+    const wrap = h('label', { class: 'f' + (wasBad ? ' need' : '') }, h('span', null, n, f.required ? h('em', { class: 'req' }, '必須') : null), why ? h('small', null, why) : null, x, x._dl || null);
+    const put = () => {
+      if (x.value === PASTE_ASK) return;
+      it.values[n] = x.value; it.edited = true;
+      if (it.choose[n]) delete it.choose[n];
+      if (x.value.trim()) it.need = it.need.filter((y) => y !== n);
+      else if (f.required && it.need.indexOf(n) < 0) it.need.push(n);
+      wrap.classList.toggle('need', it.need.indexOf(n) >= 0);
+      if (it.state === 'ok') { it.state = ''; el.classList.remove('s-ok'); }
+      changed();
+    };
+    x.addEventListener(f.type === 'select' || f.type === 'date' ? 'change' : 'input', put);
+    return wrap;
+  };
+  draw();
+  return el;
+}
+const PASTE_ASK = '__need__'; // 選択肢をまだ選んでいない印
+
+/* ---------- 保存のあと ---------- */
+function pasteFinished(res) {
+  const rest = pasteResult ? pasteResult.items : [];
+  const leave = (then) => { pasteDone = null; then(); };
+  const failed = rest.filter((it) => it.fail);
+  return h('div', { class: 'page' },
+    topbar(res.undone ? '取り消しました' : '保存しました'),
+    res.undone ? h('div', { class: 'empty-box' }, res.undone.undone + ' 件を、保存する前に戻しました。') : [
+      h('div', { class: 'section-title' }, res.saved + ' 件を保存しました（押すと開きます）'),
+      h('div', { class: 'cards' }, res.list.map((d) => h('button', { class: 'card', onclick: () => go(d.goal ? 'goals-history' : 'item/' + d.key + '/' + d.id) },
+        h('div', { class: 't' }, d.title || '（題名なし）'),
+        h('div', { class: 'm' }, h('span', { class: 'tag' }, d.type), d.goal ? '目標を書き換え（前の内容は履歴に）' : d.replaced ? '書き換え' : '新しく追加'))))],
+    res.undone && res.undone.left.length ? h('section', { class: 'paste-unread' }, h('b', null, '戻さなかったもの'),
+      res.undone.left.map((s) => h('div', null, s)), h('small', null, '保存したあとに直したか、関連をつなげたので、そのままにしてあります。')) : null,
+    failed.length ? h('section', { class: 'paste-unread' }, h('b', null, '入らなかったもの（' + failed.length + ' 件）'),
+      failed.map((it) => h('div', null, it.type + '：' + it.fail)), h('small', null, '文は残っています。下のボタンから、直してもう一度保存できます。')) : null,
+    rest.length ? h('button', { class: 'btn wide', onclick: () => leave(render) }, '残りの ' + rest.length + ' 枚を確かめる') : null,
+    res.canUndo && !res.undone ? undoButton(res, (out) => { pasteDone = Object.assign({}, res, { undone: out }); render(); }) : null,
+    h('button', { class: 'linkbtn', onclick: () => leave(goHome) }, 'ホームに戻る'),
+    rest.length ? null : h('button', { class: 'linkbtn', onclick: () => leave(render) }, '別のまとめを貼る'));
+}
+function undoButton(res, after) {
+  const btn = h('button', { class: 'btn ghost wide', onclick: async () => {
+    if (!await confirmDialog('今の保存を取り消しますか？', res.saved + ' 件を、保存する前の状態に戻します。\n足したものは消え、書き換えたものは前の内容に戻ります。取り消せるのは1回だけです。', '取り消す', true)) return;
+    btn.disabled = true;
+    try {
+      const out = await api('undoPaste', res.batch);
+      out.keys.forEach(forget);
+      S.needRefresh = true;
+      after(out);
+    } catch (e) { toast(e.message, true); btn.disabled = false; }
+  } }, '今の保存を取り消す');
+  return btn;
+}
+// 貼る画面の下：次に保存するまでは、前の保存を取り消せる
+function pasteUndoBox() {
+  const box = h('div');
+  keyedCall('getPasteUndo', []).then((r) => {
+    if (!r) return;
+    box.replaceChildren(h('div', { class: 'section-title' }, '前の保存（' + r.at.slice(5, 16).replace('-', '/') + '・' + r.saved + ' 件）'),
+      h('p', { class: 'small-note' }, r.list.map((d) => d.type + (d.title ? '「' + d.title.slice(0, 20) + '」' : '')).join('、')),
+      undoButton(r, (out) => { pasteDone = Object.assign({}, r, { undone: out }); render(); }));
+  }).catch(() => {});
+  return box;
 }
 /* ---- js/views/pickup.js ---- */
 /* 注目の人（縁つむぎで ★ を付けた人）と、縁つむぎの1人の画面　作成：2026-12-04
@@ -2417,15 +2596,17 @@ ROUTES.relate = async function (key, id) {
  * 全部の種類を横断して探し、種類ごとにまとめて表示する。タップで詳細へ */
 
 ROUTES.search = async function (q) {
-  const list = await api('search', q);
-  const groups = S.kinds.map((k) => ({ k, list: list.filter((r) => r.key === k.key) })).filter((g) => g.list.length);
+  const [list] = await Promise.all([api('search', q), loadList('sentence')]);
+  // 自己紹介は、文章例と分けて見せる
+  const groups = S.kinds.flatMap((k) => { const all = list.filter((r) => r.key === k.key), intro = all.filter((r) => isIntroId(r.key, r.id));
+    return [{ k, menu: '自己紹介', list: intro }, { k, menu: k.menu, list: all.filter((r) => intro.indexOf(r) < 0) }]; }).filter((g) => g.list.length);
   return h('div', { class: 'page' },
     topbar('検索'),
     searchBox(q),
     h('div', { class: 'count' }, '「' + q + '」 ' + (list.length >= 100 ? '100 件以上（最初の100件）' : list.length + ' 件')),
     groups.length
       ? groups.map((g) => h('div', null,
-          h('div', { class: 'section-title' }, g.k.menu + (g.k.quiet ? '' : '（' + g.list.length + '）')),
+          h('div', { class: 'section-title' }, g.menu + (g.k.quiet ? '' : '（' + g.list.length + '）')),
           h('div', { class: 'cards' }, g.list.map((r) => h('button', { class: 'card', onclick: () => go('item/' + r.key + '/' + r.id) },
             h('div', { class: 't' }, r.title || '（題名なし）'),
             r.snippet && r.field !== g.k.title ? h('div', { class: 'p' }, h('span', { class: 'tag' }, r.field), ' ', r.snippet) : null)))))
