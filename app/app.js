@@ -110,6 +110,7 @@ async function render() {
     if (K.waiting) { K.redraw = true; return; } // 読み込み中に鍵がかかった：開けたあとに描き直す
     app.textContent = '';
     app.appendChild(el);
+    drawTabs();
     window.scrollTo(0, el.scrollTarget ? Math.max(0, el.scrollTarget.getBoundingClientRect().top + window.scrollY - window.innerHeight / 2) : 0);
   } catch (e) {
     if (seq !== renderSeq) return;
@@ -185,6 +186,48 @@ async function loadEnPeople(force) {
 async function loadPickups(force, quiet) { // quiet：「読み込み中」を出さない
   if (force || !S.pickups || Date.now() - S.pickups.at > EN_CACHE_MS) S.pickups = { at: Date.now(), data: await (quiet ? keyedCall('getPickups', []) : api('getPickups')) };
   return S.pickups.data;
+}
+/* ---- js/tabs.js ---- */
+/* 下のタブと「＋入れる」　作成：2027-01-01
+ * 今日・予定・練習・メニューは、どの画面からでも1回で開ける。真ん中の「＋」は、記録を始める入口をまとめたもの
+ * 書いている途中の画面（新規・編集・貼り付けの確認など）では、押しまちがえて消えないように出さない */
+const TABS = [['home', '今日', 'M3 11 12 4l9 7v9h-6v-6H9v6H3z'], ['meetings', '予定', 'M4 6h16v14H4zM4 10h16M8 3v5M16 3v5'], ['+', '入れる', ''],
+  ['practice', '練習', 'M4 5h16v11H9l-5 4z'], ['menu', 'メニュー', 'M4 7h16M4 12h16M4 17h16']];
+const TAB_OF = { home: 'home', next: 'home', meetings: 'meetings', practice: 'practice', menu: 'menu', list: 'menu', item: 'menu', intro: 'menu', search: 'menu', appo: 'menu', pickups: 'menu', person: 'menu', pcm: 'menu', settings: 'menu', 'goals-history': 'menu' };
+
+function tabIcon(d) {
+  const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg'), p = document.createElementNS(ns, 'path');
+  svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true'); p.setAttribute('d', d); svg.appendChild(p);
+  return svg;
+}
+function goTab(route) { // タブで移ったら、「戻る」は今日の画面へ
+  stack.length = 0;
+  stack.push('home');
+  if (route === 'home') render(); else go(route);
+}
+function drawTabs() {
+  const bar = document.getElementById('tabs'), parts = currentRoute().split('/'), here = TAB_OF[parts[0]];
+  bar.hidden = !here;
+  document.body.classList.toggle('has-tabs', !!here);
+  if (!here) return;
+  // 練習の記録は「練習」、事業の予定の詳細は「予定」の仲間
+  const on = parts[1] === 'practice' ? 'practice' : parts[0] === 'item' && parts[1] === 'meeting' ? 'meetings' : here;
+  bar.replaceChildren(...TABS.map((t) => t[0] === '+'
+    ? h('button', { class: 'tab-add', 'aria-label': '入れる', onclick: openAdd }, h('span', null, '＋'), h('small', null, t[1]))
+    : h('button', { class: t[0] === on ? 'on' : null, 'aria-current': t[0] === on ? 'page' : null, onclick: () => goTab(t[0]) }, tabIcon(t[2]), h('small', null, t[1]))));
+}
+function openAdd() {
+  const root = document.getElementById('dialog-root'), close = () => { root.textContent = ''; };
+  const row = (label, note, fn) => h('button', { class: 'add-row', onclick: () => { close(); fn(); } }, h('b', null, label), h('small', null, note));
+  root.replaceChildren(h('div', { class: 'dlg-back', onclick: (e) => { if (e.target === e.currentTarget) close(); } },
+    h('div', { class: 'dlg', role: 'dialog', 'aria-modal': 'true', 'aria-label': '入れる' },
+      h('h2', null, '何を入れますか？'),
+      row('アポ', '会った・会う予定', () => { setPreset('record', { '日付': today() }); go('new/record'); }),
+      row('練習', 'ロープレ・反論ドリル', newPractice),
+      row('予定', 'ミーティング・説明会など', () => go('new/meeting')),
+      row('LINEの案内を貼る', '日付の数だけ予定にする', () => go('notice')),
+      row('AIのまとめを貼る', '項目ごとに確かめて保存', () => go('paste')),
+      h('button', { class: 'linkbtn', onclick: close }, 'やめる'))));
 }
 /* ---- js/notice.js ---- */
 /* LINE などの案内の文を読み取る（端末の中だけで行う。どこにも送らない）　作成：2026-12-30
@@ -378,7 +421,7 @@ function frontRegister(paint, done, message) {
   paint(h('p', null, 'はじめの1回だけ、この端末を登録します。'),
     h('ol', { class: 'key-steps' },
       h('li', null, 'Google アカウントで開く、いつものアプリを開く'),
-      h('li', null, 'いちばん下の「スマホの登録」で、登録の文を作ってコピーする'),
+      h('li', null, '「メニュー」→「設定」→「スマホの登録」で、登録の文を作ってコピーする'),
       h('li', null, 'ここに貼って、下のボタンを押す（10分以内）')),
     h('div', { class: 'form' }, h('label', { class: 'f' }, h('span', null, '登録の文'), ta), err, btn));
 }
@@ -451,7 +494,7 @@ function lockScreen(keep) {
   K.first = null;
   app.textContent = ''; dlg.textContent = '';
   document.getElementById('toast').className = ''; document.getElementById('toast').textContent = '';
-  if (!keep) forgetAll();
+  if (!keep) { forgetAll(); document.getElementById('tabs').hidden = true; document.body.classList.remove('has-tabs'); }
   K.waiting = new Promise((resolve) => {
     showKeyScreen((session, data) => {
       K.first = data || null; // 合言葉と一緒に届いた、最初の画面のデータ
@@ -594,7 +637,8 @@ setInterval(() => {
 }, 30000);
 /* ---- js/views/appo.js ---- */
 /* アポ帳（月ごとの手帳）　作成：2026-12-04
- * 1件1行。その月の件数（実施・予定・キャンセル）・平均点・札の数を自動で集計する。
+ * 1件1行。その月の件数（実施・予定・キャンセル）・札の数を自動で集計する。
+ * 2027-01-01 点数と平均はやめ、「これからの関わり」を1件ずつ言葉で出す（関わりの件数は数えない）
  * ◀ ▶ で前後の月へ。次の月の予定もここから入れられる */
 
 const WEEK = ['日', '月', '火', '水', '木', '金', '土'];
@@ -611,17 +655,12 @@ function stateOf(r) { return r['状態'] || '実施'; } // 空は「実施」（
 // その月の集計
 function monthStats(list) {
   const done = list.filter((r) => stateOf(r) === '実施');
-  const rated = done.filter((r) => /^[1-5]$/.test(r['評価'] || ''));
-  const dist = [0, 0, 0, 0, 0];
-  rated.forEach((r) => { dist[Number(r['評価']) - 1]++; });
   const tags = {};
   done.forEach((r) => splitTags(r['どう良かったか']).forEach((t) => { tags[t] = (tags[t] || 0) + 1; }));
   return {
     done: done.length,
     plan: list.filter((r) => stateOf(r) === '予定').length,
     cancel: list.filter((r) => stateOf(r) === 'キャンセル').length,
-    avg: rated.length ? rated.reduce((s, r) => s + Number(r['評価']), 0) / rated.length : null,
-    rated: rated.length, dist,
     tags: Object.keys(tags).map((t) => [t, tags[t]]).sort((a, b) => b[1] - a[1])
   };
 }
@@ -642,10 +681,7 @@ ROUTES.appo = async function (ym) {
   const summary = h('div', { class: 'month-sum' },
     h('div', { class: 'nums' },
       h('div', null, h('b', null, String(st.done)), h('span', null, '実施')),
-      h('div', null, h('b', null, String(st.plan)), h('span', null, '予定')),
-      h('div', null, h('b', null, st.avg == null ? '―' : st.avg.toFixed(1)), h('span', null, '平均点'))),
-    st.rated ? h('div', { class: 'dist', 'aria-label': '点数ごとの件数' },
-      st.dist.map((n, i) => n ? h('div', { class: 'seg r' + (i + 1), style: 'flex:' + n }, (i + 1) + '点 ' + n) : null)) : null,
+      h('div', null, h('b', null, String(st.plan)), h('span', null, '予定'))),
     st.cancel ? h('div', { class: 'small-note' }, 'キャンセル ' + st.cancel + ' 件（件数には入れていません）') : null,
     st.tags.length ? h('div', { class: 'm' }, st.tags.slice(0, 6).map((t) => h('span', { class: 'tag k' }, t[0] + ' ' + t[1]))) : null);
 
@@ -670,22 +706,16 @@ function appoLine(r, withMonth) {
   const d = r['日付'] || '';
   const day = d ? new Date(Number(d.slice(0, 4)), Number(d.slice(5, 7)) - 1, Number(d.slice(8, 10))) : null;
   const s = stateOf(r);
-  const tags = splitTags(r['どう良かったか']);
-  return h('button', { class: 'appo-line st-' + s + (/^[1-5]$/.test(r['評価'] || '') ? ' rl' + r['評価'] : ''), onclick: () => go('item/record/' + r['ID']) },
+  const tags = splitTags(r['どう良かったか']), rel = r['これからの関わり'];
+  return h('button', { class: 'appo-line st-' + s + (RELATE_CLASS[rel] ? ' ' + RELATE_CLASS[rel] : ''), onclick: () => go('item/record/' + r['ID']) },
     h('div', { class: 'day' + (day && day.getDay() === 0 ? ' sun' : day && day.getDay() === 6 ? ' sat' : '') },
       h('b', { class: withMonth ? 'md' : null }, day ? (withMonth ? (day.getMonth() + 1) + '/' : '') + day.getDate() : '?'), h('span', null, day ? WEEK[day.getDay()] : '')),
     h('div', { class: 'body' },
       h('div', { class: 'who' }, r['時刻'] ? h('span', { class: 'time' }, r['時刻']) : null, r['相手'] || '（相手なし）',
         r['縁つむぎの人'] ? h('span', { class: 'en' }, '縁') : null),
+      rel || r['お断り'] ? h('div', { class: 'rel-badges' }, rel ? relateBadge(rel) : null, r['お断り'] ? declinedBadge() : null) : null,
       tags.length ? h('div', { class: 'tg' }, tags.join('・')) : null),
-    h('div', { class: 'right' },
-      s === '実施' ? (r['評価'] ? ratingBadge(r['評価']) : h('span', { class: 'noscore' }, '未評価'))
-        : h('span', { class: 'stbadge' }, s)));
-}
-
-// 点数の丸（色つき）
-function ratingBadge(v) {
-  return /^[1-5]$/.test(v || '') ? h('span', { class: 'rbadge r' + v, 'aria-label': v + '点' }, String(v)) : h('span', { class: 'noscore' }, '―');
+    s === '実施' ? null : h('div', { class: 'right' }, h('span', { class: 'stbadge' }, s)));
 }
 
 // 最近6か月の実施件数（棒）。押すとその月へ
@@ -725,20 +755,21 @@ const PARTNER_ANY = 'おまかせ';
 let partnerChosen = ''; // 選んだ相手役（'' はおまかせ、'p:ID' は人物像）。画面を開いている間だけ覚える
 let lastOpened = null;  // 最後に開いた練習（「練習を記録」の最初の値に使う）
 
-function coachBlock() {
+// 一番新しい「次の課題」
+function nextTask() {
   const task = S.practice && S.practice.task;
-  return h('section', { class: 'coach', 'aria-label': '今の目標と練習' },
-    S.shortGoals.map((g) => shortGoalCard(g.item)),
-    task ? h('button', { class: 'next-task', onclick: () => go('item/practice/' + task.id) },
-      h('b', null, '次の課題'), h('span', null, task.text)) : null,
-    h('div', { class: 'section-title' }, 'AIと練習する'),
+  return task ? h('button', { class: 'next-task', onclick: () => go('item/practice/' + task.id) },
+    h('b', null, '次の課題'), h('span', null, task.text)) : null;
+}
+function newPractice() { if (lastOpened) setPreset('practice', lastOpened); go('new/practice'); }
+function aiBlock() {
+  const help = h('p', { class: 'coach-note', hidden: true }, '押すと、渡す文をコピーしてから開きます。開いた画面の入力欄に貼って送ってください。声で話すときは、開いた画面の音声のマークを押します。');
+  const q = h('button', { class: 'q-btn', 'aria-label': '使い方', 'aria-expanded': 'false', onclick: () => { help.hidden = !help.hidden; q.setAttribute('aria-expanded', String(!help.hidden)); } }, '？');
+  return h('section', { class: 'coach', 'aria-label': 'AIと練習する' },
+    h('div', { class: 'section-title' }, 'AIと練習する', q),
+    help,
     partnerSelect(),
-    h('div', { class: 'ai-links' }, AI_BUTTONS.map((b) => aiLink(b[0], b[1]))),
-    h('p', { class: 'coach-note' }, '押すと、渡す文をコピーしてから開きます。開いた画面の入力欄に貼って送ってください。声で話すときは、開いた画面の音声のマークを押します。'),
-    h('div', { class: 'coach-sub' },
-      h('button', { class: 'btn ghost', onclick: () => { if (lastOpened) setPreset('practice', lastOpened); go('new/practice'); } }, '練習を記録'),
-      h('button', { class: 'btn ghost', onclick: () => go('paste') }, 'AIのまとめを貼る')),
-    h('button', { class: 'linkbtn', onclick: () => go('ai-settings') }, 'ChatGPTの設定'));
+    h('div', { class: 'ai-links' }, AI_BUTTONS.map((b) => aiLink(b[0], b[1]))));
 }
 
 // 相手役を選ぶ欄：おまかせ・決まった一覧・アプリの「人物像」
@@ -890,8 +921,9 @@ async function editView(key, id) {
   const inputs = {};
   const saveBtn = h('button', { class: 'btn', type: 'submit' }, '保存する');
 
-  const fields = k.fields.map((f) => {
-    let v = it ? it[f.name] : (f.type === 'date' ? today() : '');
+  const shown = k.fields.filter((f) => !f.old); // 前の点数は、入力には出さない（保存しても残る）
+  const fields = shown.map((f) => {
+    let v = it ? it[f.name] : (f.type === 'date' && f.required ? today() : '');
     if (!it && preset[f.name] != null) v = preset[f.name]; // ほかの画面から「この内容で書く」と来たとき
     const el = inputFor(f, v, items);
     inputs[f.name] = el;
@@ -929,10 +961,13 @@ async function editView(key, id) {
     inputs['縁つむぎの人'].onPick = (p) => { if (p && !inputs['相手'].value.trim()) inputs['相手'].value = p.name; };
   }
 
+  const relateNote = key === 'record' ? relateForm(inputs, it, items || []) : null;
+
   const onSubmit = async (e) => {
     e.preventDefault();
     const data = { ID: id || '' };
-    k.fields.forEach((f) => { data[f.name] = inputs[f.name].value; });
+    shown.forEach((f) => { data[f.name] = inputs[f.name].value; });
+    if (key === 'record') renewNextStep(data, it);
     const miss = k.fields.filter((f) => f.required && !String(data[f.name]).trim())[0];
     if (miss) { toast('「' + miss.name + '」を入れてください。', true); inputs[miss.name].focus(); return; }
     saveBtn.disabled = true;
@@ -953,6 +988,7 @@ async function editView(key, id) {
     note ? h('p', { class: 'copy-note' }, note) : null,
     h('form', { class: 'form', onsubmit: onSubmit, novalidate: true },
       fields,
+      relateNote,
       h('div', { class: 'actions' },
         h('button', { class: 'btn ghost', type: 'button', onclick: back }, 'やめる'),
         saveBtn)));
@@ -982,7 +1018,6 @@ function inputFor(f, v, items) {
   if (f.type === 'date') return h('input', { type: 'date', value: v || '' });
   if (f.type === 'time') return h('input', { type: 'time', value: v || '', step: 300 });
   if (f.type === 'url') return h('input', { type: 'url', value: v || '', placeholder: 'https://', inputmode: 'url', autocapitalize: 'off' });
-  if (f.type === 'rating') return ratingInput(v);
   if (f.type === 'choice') return choiceInput(f, v);
   if (f.type === 'tags') return tagsInput(f, v, items);
   if (f.type === 'person') return personInput(v);
@@ -995,48 +1030,24 @@ const NEW_DEFAULTS = { meeting: { '形式': 'オンライン', '出欠': '出席
 /* ---------- ボタンで1つ選ぶ（形式・出欠など） ---------- */
 function choiceInput(f, v) {
   let value = f.options.indexOf(v) >= 0 ? v : '';
-  const box = h('div', { class: 'widget choice' + (f.name === '出欠' ? ' att-btns' : '') });
+  const box = h('div', { class: 'widget choice' + (f.name === '出欠' ? ' att-btns' : f.name === 'これからの関わり' ? ' two' : '') });
   const btns = f.options.map((o) => h('button', {
     type: 'button', class: 'choice-btn' + (f.name === '出欠' ? ' att ' + (ATTEND_CLASS[o] || '') : ''),
-    onclick: () => { value = o; draw(); if (box.onChoose) box.onChoose(o); }
+    onclick: () => { value = f.optional && value === o ? '' : o; draw(); if (box.onChoose) box.onChoose(value); }
   }, o));
   const draw = () => btns.forEach((b, i) => {
     b.classList.toggle('on', f.options[i] === value);
     b.setAttribute('aria-pressed', String(f.options[i] === value));
   });
   btns.forEach((b) => box.appendChild(b));
-  Object.defineProperty(box, 'value', { get: () => value });
+  Object.defineProperty(box, 'value', { get: () => value, set: (x) => { value = x; draw(); } });
   box.focus = () => btns[0].focus();
   draw();
   return box;
 }
 
-/* ---------- 評価（1〜5 の丸ボタン。もう一度押すと外す） ---------- */
+// 前の点数の言葉（新しくは付けない。古いアポを見るときだけ使う）
 const RATING_WORDS = { 1: 'もう一歩', 2: 'まずまず', 3: 'よかった', 4: 'とてもよかった', 5: '最高' };
-function ratingInput(v) {
-  let value = /^[1-5]$/.test(v || '') ? String(v) : '';
-  const word = h('div', { class: 'rating-word' });
-  const box = h('div', { class: 'widget rating' });
-  const btns = [1, 2, 3, 4, 5].map((n) => h('button', {
-    type: 'button', class: 'rate r' + n, 'aria-label': n + '点 ' + RATING_WORDS[n],
-    onclick: () => { value = value === String(n) ? '' : String(n); draw(); }
-  }, String(n)));
-  const draw = () => {
-    btns.forEach((b, i) => {
-      const on = value && i + 1 <= Number(value);
-      b.classList.toggle('on', !!on);
-      b.classList.toggle('pick', value === String(i + 1));
-      b.setAttribute('aria-pressed', String(value === String(i + 1)));
-    });
-    word.textContent = value ? value + ' 点：' + RATING_WORDS[value] : 'まだつけていません';
-  };
-  box.appendChild(h('div', { class: 'rate-row' }, btns));
-  box.appendChild(word);
-  Object.defineProperty(box, 'value', { get: () => value });
-  box.focus = () => btns[0].focus();
-  draw();
-  return box;
-}
 
 /* ---------- 札（タップで付け外し。新しい札も足せる） ---------- */
 function splitTags(s) { return String(s || '').split(/[、,]/).map((x) => x.trim()).filter(Boolean); }
@@ -1081,7 +1092,7 @@ function personInput(v) {
   const box = h('div', { class: 'widget person' });
   const label = h('div', { class: 'person-name' });
   const pickBtn = h('button', { type: 'button', class: 'btn ghost', onclick: () => openPicker() }, '縁つむぎから選ぶ');
-  const clearBtn = h('button', { type: 'button', class: 'btn ghost', onclick: () => { value = ''; draw(); } }, '外す');
+  const clearBtn = h('button', { type: 'button', class: 'btn ghost', onclick: () => { value = ''; draw(); if (box.onChange) box.onChange(); } }, '外す');
   const draw = async () => {
     clearBtn.hidden = !value;
     if (!value) { label.textContent = '選んでいません'; label.classList.add('none'); return; }
@@ -1098,7 +1109,7 @@ function personInput(v) {
     try { d = await loadEnPeople(); } catch (e) { toast(e.message, true); return; }
     if (!d.configured) { toast('縁つむぎとつなぐ設定がまだです（設定手順を見てください）', true); return; }
     const p = await pickPersonDialog(d.people);
-    if (p) { value = p.id; draw(); if (box.onPick) box.onPick(p); }
+    if (p) { value = p.id; draw(); if (box.onPick) box.onPick(p); if (box.onChange) box.onChange(); }
   };
   box.appendChild(label);
   box.appendChild(h('div', { class: 'person-btns' }, pickBtn, clearBtn));
@@ -1191,64 +1202,78 @@ ROUTES['goals-history'] = async function () {
       : h('div', { class: 'empty-box' }, 'まだ履歴はありません。目標や宣言を書き換えると、前の内容がここに残ります。'));
 };
 /* ---- js/views/home.js ---- */
-/* ホーム画面　作成：2026-12-01
- * 上から：タイトル → 目標・宣言など4つの欄 → すぐ使うボタン → 全体検索 → メニュー → 最近更新したもの */
+/* 「今日」タブ（ホーム）　作成：2026-12-01
+ * 2027-01-01 下のタブに分け、ここは「今日見るもの」だけにした
+ * 締め切り → 今週の目標 → 次の課題 → 次の予定（1件）→ 次の一手 → 今月のアポ */
+const HOME_MORE = ['situation', 'link', 'pcm']; // メニューの「そのほか」にたたむもの
 
 ROUTES.home = async function () {
-  // ほかの画面で保存・削除したあとは、先に画面を出し、最近のもの・件数はあとから入れかえる
+  // ほかの画面で保存・削除したあとは、先に画面を出し、中身はあとから入れかえる
   if (S.needRefresh) refreshLater();
-  // 今月のアポの集計と次の予定は、最初に届いた一覧から出す。注目の人（縁つむぎ）は、待たずにあとから入れる
-  const [ms, nm, sentences] = await Promise.all([
+  const [ms, nm, deadlines, steps] = await Promise.all([
     monthSummary().catch(() => null),
-    nextMeetings(2).catch(() => []),
-    loadList('sentence').catch(() => [])
+    nextMeetings(1).catch(() => []),
+    deadlineStrip().catch(() => null),
+    nextStrip().catch(() => null)
   ]);
-  const intros = sentences.filter(isIntro).length;
-  const deadlines = await deadlineStrip().catch(() => null);
-  const strip = h('div'), pickCount = h('small', null, '縁つむぎ');
+  return h('div', { class: 'page' },
+    h('div', { class: 'hero' },
+      h('button', { class: 'lock-btn', onclick: lockNow }, '今すぐ鍵をかける'),
+      h('h1', null, '次は、誰に届ける？')),
+    deadlines,
+    h('div', { class: 'coach' }, shortGoalCard('今週の目標'), nextTask()),
+    h('section', { class: 'home-meetings' },
+      h('div', { class: 'section-title' }, '次の予定',
+        h('button', { class: 'linkbtn inline', onclick: () => goTab('meetings') }, 'すべて見る ›')),
+      nm.length ? nm.map((m) => meetingCard(m, { withDay: true }))
+        : h('button', { class: 'card', onclick: () => go('new/meeting') }, h('div', { class: 'p' }, 'これからの予定はありません。タップして入れる'))),
+    steps,
+    ms ? h('button', { class: 'month-strip', onclick: () => go('appo') },
+      h('span', { class: 'lb' }, Number(today().slice(5, 7)) + '月のアポ'),
+      h('span', null, h('b', null, String(ms.done)), ' 件実施'),
+      h('span', null, '予定 ', h('b', null, String(ms.plan))),
+      h('span', { class: 'go' }, '›')) : null);
+};
+
+/* 「メニュー」タブ */
+ROUTES.menu = async function () {
+  if (S.needRefresh) refreshLater();
+  const sentences = await loadList('sentence').catch(() => []), intros = sentences.filter(isIntro).length;
+  const strip = h('div'), pickCount = h('small', null, '縁つむぎ'); // 注目の人（縁つむぎ）は、待たずにあとから入れる
   const showPickups = (pk) => {
     const el = pickupStrip(pk);
     strip.replaceChildren(...(el ? [el] : []));
     pickCount.textContent = pk && pk.configured ? pk.people.length + ' 人' : '縁つむぎ';
   };
   if (S.pickups) showPickups(S.pickups.data);
-  loadPickups(false, true).then(showPickups).catch(() => {}); // 読めなくてもホームは出す
+  loadPickups(false, true).then(showPickups).catch(() => {});
+  const kindButton = (k) => h('button', { onclick: () => go(k.key === 'record' ? 'appo' : 'list/' + k.key) },
+    k.menu, k.quiet ? null : h('small', null, (k.key === 'sentence' ? sentences.length - intros : S.counts[k.key] || 0) + ' 件'));
+  const kinds = S.kinds.filter((k) => k.key !== 'meeting'); // 事業の予定は「予定」タブにある
+  const often = kinds.filter((k) => HOME_MORE.indexOf(k.key) < 0), seldom = kinds.filter((k) => HOME_MORE.indexOf(k.key) >= 0);
   return h('div', { class: 'page' },
-    h('div', { class: 'hero' },
-      h('button', { class: 'lock-btn', onclick: lockNow }, '今すぐ鍵をかける'),
-      h('h1', null, '次は、誰に届ける？')),
-    deadlines,
-    goalsCard(),
-    coachBlock(),
-    h('div', { class: 'quick' },
-      h('button', { class: 'bigbtn', onclick: () => { setPreset('record', { '日付': today() }); go('new/record'); } }, '＋アポを記録'),
-      h('button', { class: 'bigbtn sub', onclick: () => go('intro') }, '自己紹介')),
-    // これからの事業の予定（出席しないは除く。近い2件）
-    h('section', { class: 'home-meetings' },
-      h('div', { class: 'section-title' }, '次の予定',
-        h('button', { class: 'linkbtn inline', onclick: () => go('meetings') }, 'すべて見る ›')),
-      nm.length ? nm.map((m) => meetingCard(m, { withDay: true }))
-        : h('button', { class: 'card', onclick: () => go('new/meeting') }, h('div', { class: 'p' }, 'これからの予定はありません。タップして入れる')),
-      noticeButton()),
-    ms ? h('button', { class: 'month-strip', onclick: () => go('appo') },
-      h('span', { class: 'lb' }, Number(today().slice(5, 7)) + '月のアポ'),
-      h('span', null, h('b', null, String(ms.done)), ' 件実施'),
-      h('span', null, '予定 ', h('b', null, String(ms.plan))),
-      h('span', null, '平均 ', h('b', null, ms.avg == null ? '―' : ms.avg.toFixed(1))),
-      h('span', { class: 'go' }, '›')) : null,
-    strip,
+    h('h1', { class: 'tab-title' }, 'メニュー'),
     searchBox(''),
-    h('div', { class: 'section-title' }, 'メニュー'),
     h('div', { class: 'menu' },
-      S.kinds.map((k) => [k.key === 'sentence' ? h('button', { onclick: () => go('intro') }, '自己紹介', h('small', null, intros + ' 件')) : null,
-        h('button', { onclick: () => go(k.key === 'record' ? 'appo' : k.key === 'meeting' ? 'meetings' : 'list/' + k.key) },
-          k.menu, k.quiet ? null : h('small', null, (k.key === 'sentence' ? sentences.length - intros : S.counts[k.key] || 0) + ' 件'))]),
+      h('button', { onclick: () => go('intro') }, '自己紹介', h('small', null, intros + ' 件')),
+      often.map(kindButton),
       h('button', { onclick: () => go('pickups') }, '★ 注目の人', pickCount)),
-    h('div', { class: 'section-title' }, '最近更新したもの'),
-    recentCards(),
-    h('button', { class: 'linkbtn', onclick: () => go('key-settings') }, '鍵の設定（合言葉を変える）'),
-    FRONT ? null : h('button', { class: 'linkbtn', onclick: () => go('devices') }, 'スマホの登録（早く開く方のアプリ）'));
+    folding('more', 'そのほか（' + seldom.map((k) => k.menu).join('・') + '）', () => h('div', { class: 'menu' }, seldom.map(kindButton))),
+    strip,
+    goalsCard(),
+    h('button', { class: 'btn ghost wide', onclick: () => go('settings') }, '⚙ 設定'));
 };
+
+// たたんでおく部分。開いたかどうかは、アプリを開いている間だけ覚える
+const homeOpen = {};
+function folding(name, label, make) {
+  const box = h('div', { class: 'fold' });
+  const draw = () => box.replaceChildren(
+    h('button', { class: 'fold-btn', 'aria-expanded': String(!!homeOpen[name]), onclick: () => { homeOpen[name] = !homeOpen[name]; draw(); } }, h('span', null, homeOpen[name] ? '▲' : '▼'), label),
+    ...(homeOpen[name] ? [make()] : []));
+  draw();
+  return box;
+}
 
 // 注目の人（ホームには6人まで。タップでその人の画面へ）
 function pickupStrip(pk) {
@@ -1261,21 +1286,24 @@ function pickupStrip(pk) {
       pk.people.length > 6 ? h('button', { class: 'pick-chip more', onclick: () => go('pickups') }, 'すべて見る（' + pk.people.length + '人）') : null));
 }
 
-// 目標・宣言など4つの欄（長い文は3行で省略、タップで全文）
+// 目標・宣言など4つの欄。ふだんは「宣言」だけ出し、残りはたたむ（長い文は3行で省略、タップで全文）
 function goalsCard() {
+  const one = (g) => {
+    const btn = h('button', {
+      class: 'goal' + (g.item === '宣言' ? ' big' : ''),
+      onclick: () => { if (!g.content) go('goals-edit'); else btn.classList.toggle('open'); }
+    },
+    h('b', null, g.item),
+    g.content ? h('div', { class: 'txt' }, g.content) : h('div', { class: 'empty' }, 'まだ書いていません（タップして書く）'));
+    return btn;
+  };
+  const rest = S.goals.filter((g) => g.item !== '宣言');
   return h('section', { class: 'goals', 'aria-label': '目標と宣言' },
     h('div', { class: 'goals-head' },
       h('span', null, 'わたしの目標と宣言'),
       h('button', { onclick: () => go('goals-edit') }, '編集')),
-    S.goals.map((g) => {
-      const btn = h('button', {
-        class: 'goal' + (g.item === '宣言' ? ' big' : ''),
-        onclick: () => { if (!g.content) go('goals-edit'); else btn.classList.toggle('open'); }
-      },
-      h('b', null, g.item),
-      g.content ? h('div', { class: 'txt' }, g.content) : h('div', { class: 'empty' }, 'まだ書いていません（タップして書く）'));
-      return btn;
-    }),
+    S.goals.filter((g) => g.item === '宣言').map(one),
+    folding('goals', 'ほかの' + rest.length + 'つも見る', () => h('div', null, rest.map(one))),
     h('div', { class: 'goals-foot' },
       h('button', { onclick: () => go('goals-history') }, 'これまでの目標を見る')));
 }
@@ -1291,15 +1319,6 @@ function searchBox(value) {
   return h('form', { class: 'search', onsubmit: submit, role: 'search' }, input, h('button', { type: 'submit' }, '探す'));
 }
 
-function recentCards() {
-  if (!S.recent.length) return h('div', { class: 'empty-box' }, 'まだ何も登録していません。メニューから始めましょう。');
-  return h('div', { class: 'cards' }, S.recent.map((r) => {
-    const k = kindOf(r.key);
-    return h('button', { class: 'card', onclick: () => go('item/' + r.key + '/' + r.id) },
-      h('div', { class: 't' }, r.title || '（題名なし）'),
-      h('div', { class: 'm' }, h('span', { class: 'tag' }, isIntroId(r.key, r.id) ? '自己紹介' : k.menu), (r.updated || '').slice(0, 16)));
-  }));
-}
 
 function applyInitial(d) {
   S.kinds = d.kinds;
@@ -1326,14 +1345,15 @@ function syncLater() {
   keyedCall('syncCalendarLater', []).then((r) => { if (r.error) toast(r.error, true); }).catch(() => {});
 }
 
+const FRESH = ['home', 'practice', 'menu']; // あとから届いたデータで描き直してよい画面
 function refreshLater() {
   const seen = S.changed || 0;
   S.needRefresh = false;
   keyedCall('getInitialData', [true]).then((d) => {
-    if ((S.changed || 0) !== seen) { S.needRefresh = true; if (currentRoute() === 'home') refreshLater(); return; } // 待っている間に、また保存した
+    if ((S.changed || 0) !== seen) { S.needRefresh = true; if (FRESH.indexOf(currentRoute()) >= 0) refreshLater(); return; } // 待っている間に、また保存した
     applyInitial(d);
     const typing = document.querySelector('#app textarea') || document.getElementById('dialog-root').childNodes.length || /^(INPUT|SELECT)$/.test((document.activeElement || {}).tagName);
-    if (currentRoute() !== 'home' || K.waiting || typing) return; // 書いている途中の画面は描き直さない
+    if (FRESH.indexOf(currentRoute()) < 0 || K.waiting || typing) return; // 書いている途中の画面は描き直さない
     const y = window.scrollY;
     render().then(() => window.scrollTo(0, y));
   }).catch(() => { S.needRefresh = true; });
@@ -1422,10 +1442,11 @@ ROUTES.item = async function (key, id) {
       h('div', { class: 'empty-box' }, 'このデータは見つかりません（削除された可能性があります）。'));
   }
 
-  const rows = k.fields.filter((f) => f.name !== k.title).map((f) => {
+  const hideEmpty = ['お断り', 'また声をかける日']; // あてはまるときだけの項目は、空なら出さない
+  const rows = k.fields.filter((f) => f.name !== k.title && (it[f.name] || !(f.old || hideEmpty.indexOf(f.name) >= 0))).map((f) => {
     const v = it[f.name];
     return h('div', { class: 'row' },
-      h('div', { class: 'lb' }, f.name === '用途' && menuOf(k, it) === '自己紹介' ? '場面' : f.name),
+      h('div', { class: 'lb' }, f.name === '用途' && menuOf(k, it) === '自己紹介' ? '場面' : f.old ? '前の点数' : f.name),
       v ? valueView(f, v) : h('div', { class: 'v none' }, '（未記入）'));
   });
 
@@ -1448,6 +1469,7 @@ ROUTES.item = async function (key, id) {
       k.copy && it[k.copy] ? copyButton(it[k.copy], k.copy) : null,
       key === 'meeting' ? meetingTop(it) : null,
       rows,
+      key === 'record' ? relateFlow(await appoWith(it['縁つむぎの人'])) : null,
       h('div', { class: 'stamp' }, '作成 ' + String(it['作成日']).slice(0, 16) + '　更新 ' + String(it['更新日']).slice(0, 16))),
     h('div', { class: 'actions' },
       h('button', { class: 'btn danger', onclick: del }, '削除'),
@@ -1485,7 +1507,8 @@ function relationsView(key, id, rels) {
 
 // 1つの値の表示（リンクは押せるように）
 function valueView(f, v) {
-  if (f.type === 'rating') return h('div', { class: 'v' }, ratingBadge(v), ' ', RATING_WORDS[v] || '');
+  if (f.type === 'rating') return h('div', { class: 'v old-score' }, v + '点（' + (RATING_WORDS[v] || '') + '）');
+  if (f.name === 'これからの関わり' || f.name === 'お断り') return h('div', { class: 'v' }, f.name === 'お断り' ? declinedBadge() : relateBadge(v));
   if (f.type === 'tags') return h('div', { class: 'v' }, h('div', { class: 'm' }, splitTags(v).map((t) => h('span', { class: 'tag k' }, t))));
   if (f.type === 'person') {
     // 縁つむぎの人：名前を読み込んで表示し、タップでその人の画面へ
@@ -1548,6 +1571,85 @@ function meetingTop(m) {
   };
   draw();
   return box;
+}
+/* ---- js/views/kankei.js ---- */
+/* 「これからの関わり」と「お断りあり」　作成：2027-01-01
+ * 点数の代わりに、次にどう関わりたいかを言葉で残す。平均も件数も出さない。
+ * 同じ人かどうかは「縁つむぎの人」だけで見る（名前だけで比べると、別の人と混ざるため） */
+const RELATE_CLASS = { 'また会いたい': 'rel-meet', 'もう一歩話したい': 'rel-talk', '少し間をあける': 'rel-pause', 'ご縁を続ける': 'rel-bond', '距離を置きたい': 'rel-away' };
+// 選んだときに、ボタンの下に出す説明（書く画面だけ）
+const RELATE_NOTE = {
+  'また会いたい': '一緒にいて楽しい。もっと知りたい',
+  'もう一歩話したい': '興味を持ってくれた。もう少し話してみたい',
+  '少し間をあける': '今は時期ではない。いつかまた声をかけたい',
+  'ご縁を続ける': '事業の話はしないで、つながっていたい',
+  '距離を置きたい': '自分からは会う約束をしない、誘わない'
+};
+function relateBadge(v) { return h('span', { class: 'rel-badge ' + (RELATE_CLASS[v] || '') }, v); }
+function declinedBadge() { return h('span', { class: 'declined' }, 'お断りあり'); }
+
+// その人との関わりの移り変わり（古い順）。2回以上あるときだけ
+function relateFlow(list) {
+  const seen = list.filter((r) => stateOf(r) === '実施' && (r['これからの関わり'] || r['お断り'])).sort(byWhen);
+  if (seen.length < 2) return null;
+  return h('div', { class: 'rel-flow' }, h('b', null, 'この人との関わり'),
+    h('ol', null, seen.map((r) => h('li', null, h('small', null, r['日付'].slice(0, 4) !== today().slice(0, 4) ? r['日付'].replace(/-/g, '/') : plLabel(r['日付'])),
+      r['これからの関わり'] ? relateBadge(r['これからの関わり']) : null, r['お断り'] ? declinedBadge() : null))));
+}
+function byWhen(a, b) { return (a['日付'] + (a['時刻'] || '')).localeCompare(b['日付'] + (b['時刻'] || '')); }
+
+// その日までに実際に会った中で、いちばん新しいアポ（自分自身は除く）
+function lastMet(list, person, date, selfId) {
+  if (!person) return null;
+  return list.filter((r) => r['縁つむぎの人'] === person && r['ID'] !== selfId && stateOf(r) === '実施' && r['日付'] <= (date || today())).sort(byWhen).pop() || null;
+}
+
+// その人について、いちばん最近に選んだ関わり（選ばなかった回は飛ばす）
+function lastRelated(list, person, date, selfId) { return lastMet(list.filter((r) => r['これからの関わり']), person, date, selfId); }
+function keepsAway(r) { return !!r && r['これからの関わり'] === '距離を置きたい'; }
+
+// 次の一手の「例」。お断りありのときは、事業の話につながる例を出さない
+function stepExample(rel, declined) {
+  if (rel === 'また会いたい') return '例：会う日を決める';
+  if (rel === 'もう一歩話したい') return declined ? '例：近況を聞く' : '例：聞かれたことに答える';
+  return '';
+}
+
+// アポの入力画面の動き。お断りありのお知らせ（記録は止めない）を返す
+function relateForm(inputs, it, items) {
+  const rel = inputs['これからの関わり'], dec = inputs['お断り'], day = inputs['また声をかける日'], step = inputs['次の一手'];
+  const person = inputs['縁つむぎの人'], date = inputs['日付'], first = dec.value;
+  let touched = false;
+  const note = h('div', { class: 'declined-note', hidden: true, role: 'status' });
+  const desc = h('div', { class: 'rel-desc', role: 'status' });
+  const show = () => {
+    desc.textContent = RELATE_NOTE[rel.value] || '';
+    const box = day.closest('.f');
+    if (box) box.hidden = rel.value !== '少し間をあける'; // 入っている日付は消さない
+    step.placeholder = stepExample(rel.value, !!dec.value);
+  };
+  const check = () => {
+    const prev = lastMet(items, person.value, date.value, it && it['ID']);
+    const marked = !!(prev && prev['お断り']);
+    // 印は次のアポに引き継ぐ。前からあるアポは、印が付くより前に書いたものだけ
+    const carry = marked && (!it || it['更新日'] < prev['更新日']);
+    if (!touched) dec.value = carry ? 'お断りあり' : first;
+    const far = lastRelated(items, person.value, date.value, it && it['ID']), away = keepsAway(far);
+    note.hidden = !marked && !away;
+    note.textContent = (away ? '前に「距離を置きたい」を選んでいます（' + plLabel(far['日付']) + '）。このまま記録してもかまいません。' : '') + (marked && away ? '\n' : '') + (marked ? '前に「お断りあり」の印があります（' + plLabel(prev['日付']) + '）。事業のお誘いは、ひかえましょう。お相手の気持ちが変わったときは、下の「お断り」の印を外せます。' : '');
+    show();
+  };
+  rel.onChoose = show;
+  dec.onChoose = () => { touched = true; show(); };
+  person.onChange = check;
+  date.addEventListener('change', check);
+  setTimeout(() => { rel.after(desc); const f = person.closest('.f'); if (f) f.after(note); check(); }, 0); // 画面に入ってから
+  return note;
+}
+
+// 「また声をかける日」を新しく決めたら、済みにしてあっても「まだ」に戻す（その日に出すため）
+function renewNextStep(data, it) {
+  if (it && data['また声をかける日'] && data['また声をかける日'] !== it['また声をかける日'] && data['次の一手の状態'] === it['次の一手の状態']) data['次の一手の状態'] = 'まだ';
 }
 /* ---- js/views/list.js ---- */
 /* 一覧画面（データの種類ごと）　作成：2026-12-01
@@ -1785,6 +1887,49 @@ function copyMeeting(m) {
   go('new/meeting');
 }
 function noticeButton() { return h('button', { class: 'btn ghost nt-open', onclick: () => go('notice') }, '📋 LINEの案内を貼って入れる'); }
+/* ---- js/views/next.js ---- */
+/* 「次の一手」：アポ帳に書いた次の一手を、済むまで見せる　作成：2027-01-01 */
+function nextSteps(list) { // まだ済んでいないもの。新しいアポから
+  // 「また声をかける日」があるアポは、その日まで出さず、その日が来たらいちばん上に出す
+  // そのあとにもう会っている人は、「また声をかける」には出さない
+  const metSince = (r) => !!r['縁つむぎの人'] && list.some((x) => x['縁つむぎの人'] === r['縁つむぎの人'] && stateOf(x) === '実施' && x['日付'] > r['日付'] && x['日付'] <= today());
+  // 「距離を置きたい」人のものは出さない。気持ちが変わって別の関わりを選べば、また出る
+  const away = (r) => keepsAway(r['縁つむぎの人'] ? lastRelated(list, r['縁つむぎの人']) || r : r);
+  const at = (r) => (callDay(r) ? '~' : '') + r['日付'] + (r['時刻'] || '');
+  return list.filter((r) => stepText(r) && r['次の一手の状態'] !== '済み' && stateOf(r) !== 'キャンセル' && !away(r) && callDay(r) <= today() && !(callDay(r) && !String(r['次の一手'] || '').trim() && metSince(r)))
+    .sort((a, b) => at(b) < at(a) ? -1 : 1);
+}
+function callDay(r) { return r['これからの関わり'] === '少し間をあける' ? r['また声をかける日'] || '' : ''; }
+function stepText(r) { return String(r['次の一手'] || '').trim() || (callDay(r) ? 'また声をかける' : ''); }
+function nextCard(r, after) {
+  const done = r['次の一手の状態'] === '済み';
+  const btn = h('button', { class: 'btn ghost', onclick: async () => {
+    btn.disabled = true;
+    try {
+      Object.assign(r, await api('setNextStep', r['ID'], done ? 'まだ' : '済み'));
+      S.needRefresh = true;
+      toast(done ? 'まだに戻しました' : '済みにしました');
+      after();
+    } catch (e) { toast(e.message, true); btn.disabled = false; }
+  } }, done ? 'まだに戻す' : '済み');
+  return h('div', { class: 'next-row' + (done ? ' done' : '') },
+    h('button', { class: 'next-main', onclick: () => go('item/record/' + r['ID']) }, h('b', null, stepText(r)), h('small', null, (r['相手'] || '') + '　' + plLabel(r['日付']) + (r['お断り'] ? '　お断りあり' : ''))), btn);
+}
+// ホーム用：2件まで
+async function nextStrip() {
+  const list = nextSteps(await loadList('record'));
+  if (!list.length) return null;
+  return h('section', null,
+    h('div', { class: 'section-title' }, '次の一手', list.length > 2 ? h('button', { class: 'linkbtn inline', onclick: () => go('next') }, 'あと ' + (list.length - 2) + ' 件 ›') : null),
+    list.slice(0, 2).map((r) => nextCard(r, render)));
+}
+ROUTES.next = async function () {
+  const all = await loadList('record'), open = nextSteps(all);
+  const done = all.filter((r) => stepText(r) && r['次の一手の状態'] === '済み').sort((a, b) => b['更新日'].localeCompare(a['更新日'])).slice(0, 10);
+  return h('div', { class: 'page' }, topbar('次の一手'),
+    open.length ? open.map((r) => nextCard(r, render)) : h('div', { class: 'empty-box' }, '残っている「次の一手」はありません。アポを記録するときに書くと、ここに出ます。'),
+    done.length ? folding('next-done', '最近、済みにしたもの', () => h('div', null, done.map((r) => nextCard(r, render)))) : null);
+};
 /* ---- js/views/notice.js ---- */
 /* 「LINEの案内を貼る」画面　作成：2026-12-30
  * 貼る → 日付ごとの予定に分ける → かぶりをお知らせ → 直す・外す → まとめて保存。確かめるまで何も保存しない */
@@ -2240,6 +2385,7 @@ function enLink(url, id, label) {
 }
 // このアプリで、その人とのアポ（新しい順）
 async function appoWith(id) {
+  if (!id) return [];
   const all = await loadList('record');
   return all.filter((r) => r['縁つむぎの人'] === id).sort((a, b) => (b['日付'] + (b['時刻'] || '')).localeCompare(a['日付'] + (a['時刻'] || '')));
 }
@@ -2293,7 +2439,8 @@ ROUTES.person = async function (id) {
       h('button', { class: 'btn', onclick: () => { setPreset('record', { '相手': p.name, '縁つむぎの人': p.id, '日付': today() }); go('new/record'); } }, '＋この人とのアポを記録'),
       enLink(d.url, p.id, '縁つむぎで開いて更新する ↗')),
     h('section', { class: 'rels' },
-      h('div', { class: 'rels-head' }, h('h3', null, 'この人とのアポ', h('small', null, st.done + ' 件実施' + (st.plan ? '・予定 ' + st.plan + ' 件' : '') + (st.avg != null ? '・平均 ' + st.avg.toFixed(1) + ' 点' : '')))),
+      h('div', { class: 'rels-head' }, h('h3', null, 'この人とのアポ', h('small', null, st.done + ' 件実施' + (st.plan ? '・予定 ' + st.plan + ' 件' : '')))),
+      relateFlow(mine),
       mine.length ? h('div', { class: 'appo-lines' }, mine.map((r) => appoLine(r, true)))
         : h('div', { class: 'empty-box' }, 'まだアポの記録はありません。')));
 };
@@ -2519,6 +2666,23 @@ function meetingSheet(m) {
         h('button', { class: 'btn ghost', onclick: close }, '閉じる'),
         h('button', { class: 'btn', onclick: () => go('item/meeting/' + m['ID']) }, 'くわしく見る')))));
 }
+/* ---- js/views/practice.js ---- */
+/* 「練習」タブ：AIと練習する・記録する・今月の目標　作成：2027-01-01
+ * 回数を競わせる表示や、休んだ日を責める表示は入れない */
+ROUTES.practice = async function () {
+  if (S.needRefresh) refreshLater();
+  const list = await loadList('practice');
+  return h('div', { class: 'page' },
+    h('h1', { class: 'tab-title' }, '練習'),
+    aiBlock(),
+    h('div', { class: 'quick even' },
+      h('button', { class: 'bigbtn', onclick: newPractice }, '＋練習を記録'),
+      h('button', { class: 'bigbtn sub', onclick: () => go('paste') }, 'AIのまとめを貼る')),
+    nextTask(),
+    h('div', { class: 'coach' }, shortGoalCard('今月の目標')),
+    h('div', { class: 'section-title' }, '最近の練習', list.length > 3 ? h('button', { class: 'linkbtn inline', onclick: () => go('list/practice') }, 'すべて見る ›') : null),
+    list.length ? h('div', { class: 'cards' }, list.slice(0, 3).map((it) => itemCard(kindOf('practice'), it))) : h('div', { class: 'empty-box' }, 'まだありません。'));
+};
 /* ---- js/views/relate.js ---- */
 /* 関連を追加する画面　作成：2026-12-02
  * 種類を選ぶ → 文字で探して選ぶ → つながる（つないだら詳細画面に戻る） */
@@ -2611,6 +2775,16 @@ ROUTES.search = async function (q) {
             h('div', { class: 't' }, r.title || '（題名なし）'),
             r.snippet && r.field !== g.k.title ? h('div', { class: 'p' }, h('span', { class: 'tag' }, r.field), ' ', r.snippet) : null)))))
       : h('div', { class: 'empty-box' }, '見つかりませんでした。言葉を短くするか、別の言葉で探してみてください。'));
+};
+/* ---- js/views/settings.js ---- */
+/* 「設定」の画面：ほとんど触らないものを1か所にまとめる　作成：2027-01-01 */
+ROUTES.settings = function () {
+  const row = (route, title, note) => h('button', { class: 'card', onclick: () => go(route) }, h('div', { class: 't' }, title), h('div', { class: 'p' }, note));
+  return h('div', { class: 'page' }, topbar('設定'),
+    h('div', { class: 'cards' },
+      row('ai-settings', 'ChatGPTの設定', S.chatgptUrl ? 'ChatGPTのURLは入っています' : 'ChatGPTのURLは、まだ入っていません'),
+      row('key-settings', '鍵の設定', '合言葉を変える'),
+      FRONT ? null : row('devices', 'スマホの登録', '早く開く方のアプリを使う端末を、登録する・消す')));
 };
 /* ---- js/app.js ---- */
 /* 起動　作成：2026-12-01
