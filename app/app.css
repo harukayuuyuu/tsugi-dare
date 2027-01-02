@@ -564,3 +564,23 @@ button.pl-ev.short { flex-direction: row; gap: 5px; white-space: nowrap; font-si
 .sh-jumps { display: flex; flex-wrap: wrap; gap: 0 16px; }
 .form .f > label > span { display: block; font-weight: bold; font-size: 15px; margin-bottom: 4px; }
 .form .f > label > small { display: block; color: var(--sub); font-size: 13px; margin: -2px 0 4px; }
+
+/* ---------- 動画まとめの違い（2027-01-02 追加） ---------- */
+.mt-size { text-align: center; font-weight: bold; margin: 0 0 12px; }
+.mt-size.over { color: var(--danger); }
+.mt-result { scroll-margin-top: 70px; }
+.mt-counts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 4px 0 14px; }
+.mt-count { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; display: flex; align-items: center; gap: 10px; font-size: 14px; line-height: 1.35; }
+.mt-count b { font-size: 24px; min-width: 1.2em; text-align: center; }
+.mt-count.warn { border: 2px solid var(--danger); color: var(--danger); font-weight: bold; }
+.mt-line { background: var(--card); border: 1px solid var(--line); border-left: 6px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; }
+.mt-line.add { border-left-color: var(--ok); } .mt-line.time { border-left-color: var(--main); } .mt-line.gone { border-left-color: var(--danger); }
+.mt-head { font-size: 13px; color: var(--sub); overflow-wrap: anywhere; } .mt-head b { color: var(--ink); }
+.mt-line.gone .mt-head b { color: var(--danger); }
+.mt-text { overflow-wrap: anywhere; font-size: 15px; margin: 4px 0; }
+.mt-text + .mt-text { border-top: 1px dashed var(--line); padding-top: 4px; }
+.mt-plus { font-size: 14px; font-weight: bold; color: var(--main); overflow-wrap: anywhere; }
+.mt-line .sh-seg { margin: 8px 0 2px; }
+.nt-row.sh-len .f:first-child { grid-column: auto; }
+.mt-safe { background: #e7f4ea; border: 2px solid var(--ok); border-radius: 14px; padding: 12px 14px; margin: 4px 0 10px; }
+.mt-safe b { color: #14602a; font-size: 17px; } .mt-safe p { margin: 4px 0 0; font-size: 17px; font-weight: bold; }
