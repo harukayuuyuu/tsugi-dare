@@ -558,3 +558,9 @@ button.pl-ev.short { flex-direction: row; gap: 5px; white-space: nowrap; font-si
 .sh-gone { color: var(--danger); }
 .sh-hid { padding: 12px 14px; }
 .sh-hid .note { font-size: 13px; color: var(--sub); }
+.menu button.sh-big-star { border-color: var(--accent); background: var(--accent-soft); }
+.menu button { overflow-wrap: anywhere; line-height: 1.4; }
+.sh-names { margin: 8px 0 0; }
+.sh-jumps { display: flex; flex-wrap: wrap; gap: 0 16px; }
+.form .f > label > span { display: block; font-weight: bold; font-size: 15px; margin-bottom: 4px; }
+.form .f > label > small { display: block; color: var(--sub); font-size: 13px; margin: -2px 0 4px; }
