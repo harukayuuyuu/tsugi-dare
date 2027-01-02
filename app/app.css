@@ -538,3 +538,23 @@ button.pl-ev.short { flex-direction: row; gap: 5px; white-space: nowrap; font-si
 .rel-flow small { min-width: 78px; color: var(--sub); font-size: 13px; }
 .old-score { font-size: 14px; color: var(--sub); }
 .declined-note { white-space: pre-line; border: 1px dashed #6b7178; background: #f4f4f2; color: #33383d; border-radius: 12px; padding: 10px 14px; margin: 0 0 14px; font-size: 15px; }
+
+/* ---------- 資料（2027-01-02 追加） ---------- */
+.btn.sh-add { margin: 0 0 12px; }
+.sh-seg { margin-bottom: 12px; flex-wrap: nowrap; }
+.sh-seg .choice-btn { min-width: 0; padding: 4px 6px; font-size: 15px; line-height: 1.35; }
+.sh-link { display: flex; align-items: center; justify-content: center; text-align: center; text-decoration: none; padding: 6px 10px; }
+.actions.col .btn { flex: none; width: 100%; }
+.sh-tight { margin: 8px 0 16px; }
+.sh-gap { margin-top: 18px; min-height: 44px; }
+.sh-star { min-height: 44px; padding: 6px 0; }
+.sh-edit { margin-top: 22px; }
+.sh-read { margin: 12px 0; }
+.sh-ok { color: var(--ok); font-weight: bold; margin: 0 0 6px; }
+.form .sh-sure { display: flex; align-items: center; gap: 10px; min-height: 48px; margin-top: 8px; font-weight: bold; }
+.form .sh-sure input { width: 26px; height: 26px; min-height: 26px; flex: none; accent-color: var(--main); }
+.copy-note > p { margin: 0 0 4px; }
+.sh-diff { margin: 4px 0 12px; padding-left: 20px; font-size: 14px; overflow-wrap: anywhere; }
+.sh-gone { color: var(--danger); }
+.sh-hid { padding: 12px 14px; }
+.sh-hid .note { font-size: 13px; color: var(--sub); }
