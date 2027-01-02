@@ -491,6 +491,119 @@ async function openShared() {
   noticeResult = readNotice(text, today());
   go('notice');
 }
+/* ---- js/finger.js ---- */
+/* 指紋の鍵の画面側（登録したスマホの画面だけ）　作成：2027-01-02
+ * 指紋の確認はスマホがして、署名だけを窓口へ送る。署名が本物かを確かめるのはサーバー（Code.gs の openFinger_）
+ * 端末に残すのは「指紋を登録したか」「一度たずねたか」の印だけ。指紋が通らないときは、合言葉で開ける */
+const FINGER_CHALLENGE_MS = 4 * 60 * 1000;
+const fingerBytes = (s) => new TextEncoder().encode(s);
+const fingerText = (buf) => new TextDecoder().decode(buf);
+const fingerB64 = (buf) => { let s = ''; new Uint8Array(buf).forEach((x) => { s += String.fromCharCode(x); }); return btoa(s); };
+const fingerId = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+
+function fingerOn() { const d = FRONT && frontDevice(); return !!(d && d.finger && window.PublicKeyCredential); }
+function fingerMark(v) { const d = frontDevice(); if (d) frontKeep(Object.assign(d, v)); }
+async function fingerCan() {
+  try { return FRONT && !!window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(); } catch (e) { return false; }
+}
+
+// 「指紋で開く」ボタン。opened は開けたとき、gone はこの端末の登録が消えていたときに呼ぶ
+function fingerButton(withData, opened, gone) {
+  let asking = null, ready = null, away = document.hidden;
+  const err = h('p', { class: 'err', role: 'alert', hidden: true });
+  const say = (t) => { err.textContent = t; err.hidden = !t; };
+  const label = (t, off) => { btn.textContent = t; btn.disabled = off; };
+  const btn = h('button', { class: 'btn finger-btn', type: 'button', onclick: () => ask() }, '指紋で開く');
+  const challenge = () => { // 1回だけ使える文字。画面を出したときに先にもらっておく
+    if (!ready || Date.now() - ready.at > FINGER_CHALLENGE_MS) { ready = { at: Date.now(), p: rawCall('fingerStart') }; ready.p.catch(() => {}); }
+    return ready.p;
+  };
+  const ask = async () => {
+    if (asking || !btn.isConnected) return;
+    const mine = asking = new AbortController();
+    say(''); label('用意しています…', true);
+    try {
+      const c = await challenge();
+      ready = null;
+      if (mine.signal.aborted) return;
+      if (!c.id) { fingerMark({ finger: false }); btn.hidden = true; say('指紋の登録が見つかりません。合言葉で開けてください。'); return; }
+      label('指紋を当ててください', true);
+      const a = await navigator.credentials.get({ signal: mine.signal, publicKey: {
+        challenge: fingerBytes(c.challenge), rpId: location.hostname, userVerification: 'required', timeout: 120000,
+        allowCredentials: [{ type: 'public-key', id: fingerId(c.id), transports: ['internal'] }]
+      } });
+      if (mine.signal.aborted) return;
+      label('開いています…', true);
+      const r = await rawCall('openFinger', { id: a.id, client: fingerText(a.response.clientDataJSON), auth: fingerB64(a.response.authenticatorData), sig: fingerB64(a.response.signature) }, !!withData);
+      if (mine.signal.aborted) { if (r.session) rawCall('closeKey', r.session).catch(() => {}); return; } // 先に合言葉で開いていた
+      if (r.session) { off(); opened(r.session, r.data); return; }
+      say(r.error);
+    } catch (e) {
+      ready = null;
+      if (mine.signal.aborted) return;
+      if (e.unregistered) { off(); gone(); return; }
+      say(/^(NotAllowedError|AbortError|InvalidStateError|SecurityError)$/.test(e.name) ? '指紋で開けませんでした。もう一度押すか、合言葉で開けてください。' : e.message);
+    } finally {
+      if (asking === mine) asking = null;
+      label('指紋で開く', false);
+    }
+  };
+  // 裏に回していたアプリへ戻ったら、もう一度たずねる（指紋の小さな画面で裏になった分は数えない）
+  const seen = () => {
+    if (!btn.isConnected) { off(); return; }
+    if (document.hidden) { if (!asking) away = true; } else if (away) { away = false; ask(); }
+  };
+  const off = () => document.removeEventListener('visibilitychange', seen);
+  document.addEventListener('visibilitychange', seen);
+  return { el: [btn, err], ask, stop: () => { if (asking) asking.abort(); off(); }, prepare: () => challenge() };
+}
+
+// 指紋を登録する（鍵を開けたあとだけ）。できたら true
+async function fingerAdd() {
+  try {
+    if (!await fingerCan()) throw new Error('この端末では、指紋が使えないようです。スマホの設定で、指紋と画面ロックを確かめてください。');
+    const c = await rawCall('fingerStart');
+    const a = await navigator.credentials.create({ publicKey: {
+      challenge: fingerBytes(c.challenge), rp: { id: location.hostname, name: '次は、誰に届ける？' },
+      user: { id: crypto.getRandomValues(new Uint8Array(16)), name: '次は、誰に届ける？', displayName: '次は、誰に届ける？' },
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }], attestation: 'none', timeout: 120000,
+      authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged' }
+    } });
+    const key = a.response.getPublicKey && a.response.getPublicKey();
+    if (!key) throw new Error('この端末の指紋は、このアプリでは使えません。合言葉で開けます。');
+    await api('saveFinger', { id: a.id, client: fingerText(a.response.clientDataJSON), key: fingerB64(key) });
+    fingerMark({ finger: true, asked: true });
+    toast('次から指紋で開けます');
+    return true;
+  } catch (e) {
+    toast(/^(NotAllowedError|AbortError)$/.test(e.name) ? '指紋の登録をやめました。「鍵の設定」から、いつでも登録できます。' : e.message, true);
+    return false;
+  }
+}
+
+// はじめて合言葉で開けたあとに、1回だけたずねる
+async function fingerOffer() {
+  const d = FRONT && frontDevice();
+  if (!d || d.finger || d.asked || !await fingerCan() || K.waiting) return;
+  fingerMark({ asked: true });
+  if (await confirmDialog('次から指紋で開けますか？', '合言葉を打たなくてよくなります。指紋そのものは、スマホの外に出ません。スマホのロックの番号などでも開けることがあります。', '指紋を登録する')) fingerAdd();
+}
+
+// 「鍵の設定」に出す部分
+function fingerPanel() {
+  if (!FRONT) return h('p', { class: 'key-note' }, '指紋で開けるのは、登録したスマホの画面だけです。この画面は、合言葉で開けます。');
+  const box = h('div', { class: 'form finger-panel' });
+  const draw = () => {
+    const on = fingerOn();
+    const run = async (e, fn) => { e.target.disabled = true; try { await fn(); } catch (x) { toast(x.message, true); } draw(); };
+    box.replaceChildren(...[h('div', { class: 'section-title' }, 'このスマホの指紋'),
+      h('p', { class: 'key-note' }, on ? '指紋で開けます。通らないときは、合言葉で開けます。' : '登録すると、合言葉を打たずに開けます。スマホのロックの番号などでも開けることがあります。'),
+      h('button', { class: 'btn' + (on ? ' ghost' : ''), onclick: (e) => run(e, fingerAdd) }, on ? '指紋を登録し直す' : '指紋を登録する'),
+      on ? h('button', { class: 'linkbtn', onclick: (e) => run(e, async () => { await api('removeFinger'); fingerMark({ finger: false }); toast('合言葉だけで開く形に戻しました'); }) }, '指紋で開くのをやめる') : null].filter(Boolean));
+  };
+  draw();
+  return box;
+}
 /* ---- js/key.js ---- */
 /* 合言葉の鍵の画面　作成：2026-12-30
  * 合言葉を確かめるのはサーバー（Code.gs）。ここは入力と、鍵がかかったときに中身をかくす係
@@ -528,7 +641,7 @@ async function keyedCall(name, args) {
 }
 
 // 鍵をかけて、合言葉の画面を出す。keep：開けたあとに今の画面へ戻す（書きかけの文を残す）
-function lockScreen(keep) {
+function lockScreen(keep, byHand) {
   if (K.waiting) return K.waiting;
   const old = K.session;
   K.session = '';
@@ -553,7 +666,7 @@ function lockScreen(keep) {
         if (K.redraw) render();
       }
       resolve();
-    }, !keep);
+    }, !keep, byHand);
   });
   return K.waiting;
 }
@@ -567,7 +680,8 @@ function forgetAll() {
 }
 
 // 合言葉を入れる画面。まだ決まっていなければ、決める画面
-function showKeyScreen(done, withData) {
+// byHand：「今すぐ鍵をかける」を押したとき。自分でかけた直後は、指紋をすぐにはたずねない
+function showKeyScreen(done, withData, byHand) {
   const root = document.getElementById('key-root');
   const paint = (...nodes) => root.replaceChildren(h('div', { class: 'key-screen' }, h('div', { class: 'key-box' }, h('h1', null, '次は、誰に届ける？'), nodes)));
   const load = async () => {
@@ -587,14 +701,20 @@ function showKeyScreen(done, withData) {
   };
   const unregistered = () => { frontKeep(null); frontRegister(paint, load, 'この端末の登録は消されています。使うときは、もう一度登録してください。'); };
   const enter = () => {
+    const finger = fingerOn() ? fingerButton(withData, done, unregistered) : null;
     const f = keyFields([['合言葉', 'pass']], '開く', async (v) => {
       let r;
+      if (finger) finger.stop();
       try { r = await rawCall('openKey', v.pass, !!withData); } catch (e) { if (e.unregistered) { unregistered(); return ''; } throw e; }
       if (r.session) { done(r.session, r.data); return ''; }
       return r.error;
     });
-    paint(f.el, h('p', { class: 'key-note' }, '忘れたときは、開発用アカウントで決め直せます。'));
-    f.focus();
+    const note = h('p', { class: 'key-note' }, '忘れたときは、開発用アカウントで決め直せます。');
+    if (!finger) { paint(f.el, note); f.focus(); return; }
+    const more = h('details', { class: 'key-more' }, h('summary', null, '合言葉で開く'), f.el, note);
+    more.addEventListener('toggle', () => { if (more.open) f.focus(); });
+    paint(finger.el, more);
+    if (!byHand && !document.hidden) finger.ask(); else finger.prepare().catch(() => {});
   };
   const decide = () => {
     const f = keyFields([['新しい合言葉（8文字以上）', 'a'], ['もう一度', 'b']], 'この合言葉に決める', async (v) => {
@@ -640,9 +760,10 @@ function keyFields(list, label, run) {
 }
 
 // 「今すぐ鍵をかける」。開けたら、最初から読み直す
-async function lockNow() {
-  await lockScreen(false);
-  startApp();
+async function lockNow(e) {
+  await lockScreen(false, !!e);
+  await startApp();
+  fingerOffer();
 }
 
 // 合言葉を変える画面
@@ -656,8 +777,8 @@ ROUTES['key-settings'] = function () {
     back();
     return '';
   });
-  return h('div', { class: 'page' }, topbar('鍵の設定'), f.el,
-    h('p', { class: 'key-note' }, '変えると、ほかの端末で開いている画面には鍵がかかります。画面を閉じたときと、15分使わないときも、自動で鍵がかかります。'));
+  return h('div', { class: 'page' }, topbar('鍵の設定'), fingerPanel(), h('div', { class: 'section-title' }, '合言葉を変える'), f.el,
+    h('p', { class: 'key-note' }, '変えると、ほかの端末で開いている画面には鍵がかかります。指紋の登録は、そのまま使えます。画面を閉じたときと、15分使わないときも、自動で鍵がかかります。'));
 };
 
 /* 使っているかを見て、15分使わなければ鍵をかける。スマホで裏に回っていた時間も数える */
@@ -2829,7 +2950,7 @@ ROUTES.settings = function () {
   return h('div', { class: 'page' }, topbar('設定'),
     h('div', { class: 'cards' },
       row('ai-settings', 'ChatGPTの設定', S.chatgptUrl ? 'ChatGPTのURLは入っています' : 'ChatGPTのURLは、まだ入っていません'),
-      row('key-settings', '鍵の設定', '合言葉を変える'),
+      row('key-settings', '鍵の設定', FRONT ? '指紋で開く、合言葉を変える' : '合言葉を変える'),
       FRONT ? null : row('devices', 'スマホの登録', '早く開く方のアプリを使う端末を、登録する・消す')));
 };
 /* ---- js/views/shiryo.js ---- */

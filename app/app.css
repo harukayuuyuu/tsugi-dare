@@ -584,3 +584,7 @@ button.pl-ev.short { flex-direction: row; gap: 5px; white-space: nowrap; font-si
 .nt-row.sh-len .f:first-child { grid-column: auto; }
 .mt-safe { background: #e7f4ea; border: 2px solid var(--ok); border-radius: 14px; padding: 12px 14px; margin: 4px 0 10px; }
 .mt-safe b { color: #14602a; font-size: 17px; } .mt-safe p { margin: 4px 0 0; font-size: 17px; font-weight: bold; }
+/* 指紋の鍵 */
+.key-box .finger-btn { min-height: 64px; font-size: 19px; }
+.key-more { margin-top: 22px; } .key-more summary { min-height: 44px; display: flex; align-items: center; justify-content: center; color: var(--main); font-weight: bold; cursor: pointer; }
+.finger-panel .linkbtn { min-height: 44px; }
